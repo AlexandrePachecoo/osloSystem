@@ -24,6 +24,7 @@ export async function criarFuncionario(
   }
   await prisma.funcionario.create({ data: parsed.data });
   revalidatePath('/funcionarios');
+  revalidatePath('/recursos');
   redirect('/funcionarios');
 }
 
@@ -45,6 +46,7 @@ export async function atualizarFuncionario(
   const { id, ...data } = parsed.data;
   await prisma.funcionario.update({ where: { id }, data });
   revalidatePath('/funcionarios');
+  revalidatePath('/recursos');
   redirect('/funcionarios');
 }
 
@@ -53,4 +55,5 @@ export async function excluirFuncionario(formData: FormData): Promise<void> {
   const id = z.cuid().parse(formData.get('id'));
   await prisma.funcionario.delete({ where: { id } });
   revalidatePath('/funcionarios');
+  revalidatePath('/recursos');
 }

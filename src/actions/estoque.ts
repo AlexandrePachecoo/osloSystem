@@ -24,6 +24,7 @@ export async function criarItemEstoque(
   }
   await prisma.itemEstoque.create({ data: parsed.data });
   revalidatePath('/estoque');
+  revalidatePath('/recursos');
   redirect('/estoque');
 }
 
@@ -45,6 +46,7 @@ export async function atualizarItemEstoque(
   const { id, ...data } = parsed.data;
   await prisma.itemEstoque.update({ where: { id }, data });
   revalidatePath('/estoque');
+  revalidatePath('/recursos');
   redirect('/estoque');
 }
 
@@ -53,6 +55,7 @@ export async function excluirItemEstoque(formData: FormData): Promise<void> {
   const id = z.cuid().parse(formData.get('id'));
   await prisma.itemEstoque.delete({ where: { id } });
   revalidatePath('/estoque');
+  revalidatePath('/recursos');
 }
 
 const movimentarSchema = z.object({
@@ -103,6 +106,7 @@ export async function movimentarEstoque(
   }
 
   revalidatePath('/estoque');
+  revalidatePath('/recursos');
   revalidatePath('/');
   return { error: null };
 }

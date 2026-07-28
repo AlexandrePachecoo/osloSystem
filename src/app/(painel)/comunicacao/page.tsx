@@ -1,11 +1,14 @@
 import { prisma } from '@/lib/prisma';
 import { MensagemCard, type MensagemView } from '@/components/mensagem-card';
 import { SimularMensagemForm } from '@/components/simular-mensagem-form';
+import { ContextoIA } from '@/components/contexto-ia';
 import { formatarData } from '@/lib/format';
 import type { MensagemWhatsApp } from '@/generated/prisma/client';
 
 export const dynamic = 'force-dynamic';
 
+// Módulo "Comunicação & IA": a fila do WhatsApp e os avisos que alimentam a IA
+// no mesmo lugar — quem responde morador precisa dos dois lado a lado.
 function paraView(m: MensagemWhatsApp): MensagemView {
   return {
     id: m.id,
@@ -18,11 +21,18 @@ function paraView(m: MensagemWhatsApp): MensagemView {
   };
 }
 
-export default async function WhatsAppPage() {
-  const mensagens = await prisma.mensagemWhatsApp.findMany({
-    orderBy: { recebidaEm: 'desc' },
-    take: 200,
-  });
+export default async function ComunicacaoPage() {
+  const [mensagens, notas] = await Promise.all([
+    prisma.mensagemWhatsApp.findMany({
+      orderBy: { recebidaEm: 'desc' },
+      take: 200,
+    }),
+    prisma.notaContexto.findMany({
+      where: { ativo: true },
+      orderBy: { createdAt: 'desc' },
+      take: 10,
+    }),
+  ]);
 
   const fila = mensagens.filter(
     (m) => m.rascunhoStatus === 'pendente' || m.rascunhoStatus === 'aprovado',
@@ -34,12 +44,21 @@ export default async function WhatsAppPage() {
   return (
     <div className="space-y-8">
       <div>
-        <h1 className="text-2xl font-semibold">WhatsApp</h1>
+        <h1 className="text-2xl font-semibold">Comunicação &amp; IA</h1>
         <p className="mt-1 text-sm text-slate-500">
-          Fila de mensagens do grupo com prioridade classificada e rascunho de resposta.
-          Nada é enviado automaticamente — aprovação e envio são sempre manuais.
+          Fila de mensagens do WhatsApp com prioridade classificada e rascunho de resposta.
+          Nada é enviado automaticamente — aprovação e envio são sempre manuais. Chamados
+          que exigem ação viram card na Triagem do quadro.
         </p>
       </div>
+
+      <ContextoIA
+        notas={notas.map((n) => ({
+          id: n.id,
+          texto: n.texto,
+          data: formatarData(n.createdAt),
+        }))}
+      />
 
       <SimularMensagemForm />
 

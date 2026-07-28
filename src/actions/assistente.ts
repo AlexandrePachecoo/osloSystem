@@ -33,12 +33,15 @@ export async function enviarMensagemAssistente(
     return { resposta: null, erro: resultado.erro };
   }
 
-  // O assistente pode ter criado serviços, lembretes, notas ou movimentado
-  // estoque — revalida as áreas afetadas.
+  // O assistente pode ter criado/movido cards, criado lembretes ou notas, ou
+  // movimentado estoque — revalida as áreas afetadas.
   revalidatePath('/');
+  revalidatePath('/quadro');
   revalidatePath('/servicos');
   revalidatePath('/lembretes');
+  revalidatePath('/recursos');
   revalidatePath('/estoque');
+  revalidatePath('/comunicacao');
   return { resposta: resultado.resposta, erro: null };
 }
 

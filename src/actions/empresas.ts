@@ -24,6 +24,7 @@ export async function criarEmpresa(
   }
   await prisma.empresa.create({ data: parsed.data });
   revalidatePath('/empresas');
+  revalidatePath('/recursos');
   redirect('/empresas');
 }
 
@@ -45,6 +46,7 @@ export async function atualizarEmpresa(
   const { id, ...data } = parsed.data;
   await prisma.empresa.update({ where: { id }, data });
   revalidatePath('/empresas');
+  revalidatePath('/recursos');
   redirect('/empresas');
 }
 
@@ -54,5 +56,7 @@ export async function excluirEmpresa(formData: FormData): Promise<void> {
   const id = z.cuid().parse(formData.get('id'));
   await prisma.empresa.delete({ where: { id } });
   revalidatePath('/empresas');
+  revalidatePath('/recursos');
   revalidatePath('/servicos');
+  revalidatePath('/quadro');
 }

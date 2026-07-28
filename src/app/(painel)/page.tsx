@@ -3,8 +3,6 @@ import { prisma } from '@/lib/prisma';
 import { env } from '@/lib/env';
 import { STATUS_LABEL, STATUS_ORDEM, formatarData } from '@/lib/format';
 import { AssistenteChat } from '@/components/assistente-chat';
-import { EstoqueRapido } from '@/components/estoque-rapido';
-import { ContextoIA } from '@/components/contexto-ia';
 import { adiarLembrete, resolverLembrete } from '@/actions/lembretes';
 import type { ServicoStatus } from '@/generated/prisma/enums';
 
@@ -12,8 +10,11 @@ export const dynamic = 'force-dynamic';
 // O assistente pode encadear várias chamadas à OpenAI numa mensagem.
 export const maxDuration = 60;
 
+// Painel = KPIs rápidos + assistente + lembretes ativos. Estoque rápido foi
+// para "Recursos" e o contexto da IA para "Comunicação & IA", liberando o
+// espaço vertical que o PDF pedia.
 export default async function DashboardPage() {
-  const [porStatus, lembretes, itensEstoque, notas] = await Promise.all([
+  const [porStatus, lembretes, estoqueAbaixoMinimo] = await Promise.all([
     prisma.servico.groupBy({ by: ['status'], _count: { _all: true } }),
     prisma.lembrete.findMany({
       // Adiados (adiadoAte no futuro) e agendados para o futuro (agendadoPara)
@@ -29,26 +30,12 @@ export default async function DashboardPage() {
       take: 5,
       include: { servico: { select: { id: true, titulo: true } } },
     }),
-    prisma.itemEstoque.findMany({
-      select: {
-        id: true,
-        nome: true,
-        quantidade: true,
-        quantidadeMinima: true,
-        unidade: true,
-      },
-      orderBy: { nome: 'asc' },
-    }),
-    prisma.notaContexto.findMany({
-      where: { ativo: true },
-      orderBy: { createdAt: 'desc' },
-      take: 10,
-    }),
+    // Comparar duas colunas exige raw no Prisma; contar em memória é barato
+    // (o estoque de um condomínio tem dezenas de itens) e mantém o código simples.
+    prisma.itemEstoque
+      .findMany({ select: { quantidade: true, quantidadeMinima: true } })
+      .then((itens) => itens.filter((i) => i.quantidade < i.quantidadeMinima).length),
   ]);
-
-  const estoqueAbaixoMinimo = itensEstoque.filter(
-    (i) => i.quantidade < i.quantidadeMinima,
-  ).length;
 
   const contagem = new Map<ServicoStatus, number>(
     porStatus.map((g) => [g.status, g._count._all]),
@@ -60,17 +47,17 @@ export default async function DashboardPage() {
 
       {estoqueAbaixoMinimo > 0 && (
         <Link
-          href="/estoque"
+          href="/recursos"
           className="block rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800 hover:border-red-300"
         >
           {estoqueAbaixoMinimo === 1
             ? '1 item de estoque está abaixo do mínimo.'
             : `${estoqueAbaixoMinimo} itens de estoque estão abaixo do mínimo.`}{' '}
-          Ver estoque →
+          Ver recursos →
         </Link>
       )}
 
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {STATUS_ORDEM.map((status) => (
           <Link
             key={status}
@@ -83,21 +70,7 @@ export default async function DashboardPage() {
         ))}
       </section>
 
-      <div className="grid gap-6 lg:grid-cols-2">
-        <AssistenteChat disponivel={Boolean(env.OPENAI_API_KEY)} />
-
-        <div className="space-y-6">
-          <EstoqueRapido itens={itensEstoque} />
-
-          <ContextoIA
-            notas={notas.map((n) => ({
-              id: n.id,
-              texto: n.texto,
-              data: formatarData(n.createdAt),
-            }))}
-          />
-        </div>
-      </div>
+      <AssistenteChat disponivel={Boolean(env.OPENAI_API_KEY)} />
 
       <section>
         <div className="mb-3 flex items-center justify-between">
