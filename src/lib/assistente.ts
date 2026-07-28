@@ -2,8 +2,14 @@ import { z } from 'zod';
 import { env } from '@/lib/env';
 import { prisma } from '@/lib/prisma';
 import { montarContextoSistema } from '@/lib/contexto-ia';
-import { Prioridade } from '@/generated/prisma/enums';
-import { STATUS_TERMINAIS } from '@/domain/servico-status';
+import { CategoriaServico, Prioridade } from '@/generated/prisma/enums';
+import {
+  TransicaoInvalidaError,
+  podeExcluirServico,
+  transicoesValidas,
+  validarTransicao,
+} from '@/domain/servico-status';
+import { STATUS_LABEL } from '@/lib/format';
 
 // Assistente de gerenciamento do painel: conversa com o admin e executa
 // ações no sistema via function calling da OpenAI. Exemplos:
@@ -20,7 +26,9 @@ Regras:
 - Responda sempre em português do Brasil, curto e direto (1 a 4 frases).
 - Quando o administrador relatar um fato que corresponde a uma ação (problema sendo resolvido → criar serviço; aviso/informação para os moradores → salvar contexto; coisa a não esquecer → criar lembrete; material usado/comprado → movimentar estoque), execute a ação em vez de apenas responder.
 - Um lembrete pode ser agendado para uma data futura ("me lembra de cobrar a empresa X dia 20", "semana que vem"): calcule a data absoluta (YYYY-MM-DD) a partir da data atual informada e passe em agendadoPara. Sem data explícita, deixe null (vale desde já).
-- Status do serviço: se alguém JÁ está executando, consertando, mexendo, já comprou/usou material ou a obra começou → "em_andamento". Se ainda é só um problema a levantar orçamento, sem ninguém contratado trabalhando → "orcamento". Use "aprovado" quando um orçamento já foi escolhido mas o trabalho ainda não começou. Na dúvida entre orçamento e andamento, havendo alguém já trabalhando, escolha "em_andamento". Ex.: "o Paulo está resolvendo o vazamento no S1" → serviço "em_andamento".
+- Status do serviço (as colunas do quadro): "triagem" para um chamado recém-relatado que ainda vai ser avaliado. Se alguém JÁ está executando, consertando, mexendo, já comprou/usou material ou a obra começou → "em_andamento". Se já é um problema a levantar orçamento com prestadores → "orcamento" (a coluna "Em cotação"). Use "aprovado" quando um orçamento já foi escolhido mas o trabalho ainda não começou. Na dúvida entre cotação e andamento, havendo alguém já trabalhando, escolha "em_andamento". Ex.: "o Paulo está resolvendo o vazamento no S1" → serviço "em_andamento".
+- Categoria do serviço: "urgencia" (risco imediato), "manutencao" (consertos, obras, equipamentos), "limpeza" (higiene, lixo, jardinagem), "documentacao" (boletos, atas, contratos, regras) ou "outros".
+- Para mover um serviço de coluna, use listar_servicos para achar o servicoId e chame mover_servico. O fluxo natural é triagem → cotação → aprovado → em andamento → concluído; voltas existem para corrigir erro. Se a transição for inválida, a ferramenta devolve os destinos possíveis — explique ao síndico em vez de insistir.
 - Valor/custo/orçamento em reais (ex.: "ficou em 2 mil", "R$ 2.000", "custou 2000"): passe SÓ o número em valorOrcamento ao criar o serviço. Nunca escreva o valor apenas na descrição — o campo próprio é valorOrcamento.
 - Para excluir um serviço, use listar_servicos antes para descobrir o servicoId e então chame excluir_servico. Só dá para excluir serviços em orçamento ou já encerrados (feito/rejeitado); se o serviço estiver aprovado ou em andamento, explique que é preciso mudar o status antes.
 - Avisos e informações gerais (eventos, obras, mudanças de regra) devem ser salvos como contexto: eles alimentam as respostas automáticas do WhatsApp aos moradores.
@@ -36,17 +44,27 @@ const criarServicoArgs = z.object({
   descricao: z.string().trim().max(5000).nullish(),
   // Valor estimado/orçado do serviço, em reais. Vai no campo próprio, nunca na descrição.
   valorOrcamento: z.number().nonnegative().nullish(),
-  status: z.enum(['orcamento', 'aprovado', 'em_andamento']).default('orcamento'),
+  status: z.enum(['triagem', 'orcamento', 'aprovado', 'em_andamento']).default('orcamento'),
   prioridade: z.enum(Prioridade).default('media'),
+  categoria: z.enum(CategoriaServico).default('outros'),
   empresaNome: z.string().trim().max(200).nullish(),
+  // Morador que abriu o chamado, quando citado.
+  solicitanteNome: z.string().trim().max(200).nullish(),
 });
 
 const listarServicosArgs = z.object({
-  status: z.enum(['orcamento', 'aprovado', 'em_andamento', 'feito', 'rejeitado']).nullish(),
+  status: z
+    .enum(['triagem', 'orcamento', 'aprovado', 'em_andamento', 'feito', 'rejeitado'])
+    .nullish(),
 });
 
 const excluirServicoArgs = z.object({
   servicoId: z.string().min(1),
+});
+
+const moverServicoArgs = z.object({
+  servicoId: z.string().min(1),
+  paraStatus: z.enum(['triagem', 'orcamento', 'aprovado', 'em_andamento', 'feito', 'rejeitado']),
 });
 
 const criarLembreteArgs = z.object({
@@ -78,13 +96,21 @@ const TOOL_DEFS = [
     function: {
       name: 'listar_servicos',
       description:
-        'Lista os serviços do condomínio (título, status, prioridade, empresa). Filtre por status se fizer sentido.',
+        'Lista os serviços/cards do condomínio (título, status, prioridade, categoria, responsável, empresa). Filtre por status se fizer sentido.',
       parameters: {
         type: 'object',
         properties: {
           status: {
             type: ['string', 'null'],
-            enum: ['orcamento', 'aprovado', 'em_andamento', 'feito', 'rejeitado', null],
+            enum: [
+              'triagem',
+              'orcamento',
+              'aprovado',
+              'em_andamento',
+              'feito',
+              'rejeitado',
+              null,
+            ],
             description: 'Filtrar por status; null para todos.',
           },
         },
@@ -113,14 +139,56 @@ const TOOL_DEFS = [
             description:
               'Valor do orçamento em reais, só o número (ex.: 2000 para "R$ 2.000" ou "2 mil"). null se não houver valor citado.',
           },
-          status: { type: 'string', enum: ['orcamento', 'aprovado', 'em_andamento'] },
+          status: {
+            type: 'string',
+            enum: ['triagem', 'orcamento', 'aprovado', 'em_andamento'],
+          },
           prioridade: { type: 'string', enum: ['baixa', 'media', 'alta', 'urgente'] },
+          categoria: {
+            type: 'string',
+            enum: ['urgencia', 'manutencao', 'limpeza', 'documentacao', 'outros'],
+            description: 'Tag do card no quadro.',
+          },
           empresaNome: {
             type: ['string', 'null'],
             description: 'Nome da empresa/pessoa responsável, se citada (não precisa estar cadastrada).',
           },
+          solicitanteNome: {
+            type: ['string', 'null'],
+            description: 'Morador que abriu o chamado, se citado (ex.: "Maria (302)").',
+          },
         },
-        required: ['titulo', 'descricao', 'valorOrcamento', 'status', 'prioridade', 'empresaNome'],
+        required: [
+          'titulo',
+          'descricao',
+          'valorOrcamento',
+          'status',
+          'prioridade',
+          'categoria',
+          'empresaNome',
+          'solicitanteNome',
+        ],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function' as const,
+    function: {
+      name: 'mover_servico',
+      description:
+        'Move um serviço para outra coluna do quadro (muda o status), registrando no histórico. Use listar_servicos antes para obter o servicoId. Se a transição não for permitida, a resposta traz os destinos possíveis.',
+      parameters: {
+        type: 'object',
+        properties: {
+          servicoId: { type: 'string', description: 'ID do serviço, obtido em listar_servicos.' },
+          paraStatus: {
+            type: 'string',
+            enum: ['triagem', 'orcamento', 'aprovado', 'em_andamento', 'feito', 'rejeitado'],
+            description: 'Coluna de destino.',
+          },
+        },
+        required: ['servicoId', 'paraStatus'],
         additionalProperties: false,
       },
     },
@@ -226,8 +294,11 @@ async function executarFerramenta(nome: string, argsJson: string): Promise<strin
             titulo: true,
             status: true,
             prioridade: true,
+            categoria: true,
             empresaNome: true,
             empresa: { select: { nome: true } },
+            responsavel: { select: { nome: true } },
+            solicitanteNome: true,
             statusChangedAt: true,
           },
           orderBy: { updatedAt: 'desc' },
@@ -239,7 +310,10 @@ async function executarFerramenta(nome: string, argsJson: string): Promise<strin
             titulo: s.titulo,
             status: s.status,
             prioridade: s.prioridade,
+            categoria: s.categoria,
             empresa: s.empresa?.nome ?? s.empresaNome ?? null,
+            responsavel: s.responsavel?.nome ?? null,
+            solicitante: s.solicitanteNome,
             desde: s.statusChangedAt.toISOString(),
           })),
         );
@@ -255,7 +329,9 @@ async function executarFerramenta(nome: string, argsJson: string): Promise<strin
               valorOrcamento: dados.valorOrcamento ?? null,
               status: dados.status,
               prioridade: dados.prioridade,
+              categoria: dados.categoria,
               empresaNome: dados.empresaNome ?? null,
+              solicitanteNome: dados.solicitanteNome ?? null,
             },
           });
           await tx.servicoStatusLog.create({
@@ -281,16 +357,59 @@ async function executarFerramenta(nome: string, argsJson: string): Promise<strin
         if (!servico) return JSON.stringify({ ok: false, erro: 'serviço não encontrado' });
         // Mesma regra do painel: preserva o histórico dos serviços que estão
         // no meio do fluxo (aprovado/em_andamento).
-        const podeExcluir =
-          STATUS_TERMINAIS.includes(servico.status) || servico.status === 'orcamento';
-        if (!podeExcluir) {
+        if (!podeExcluirServico(servico.status)) {
           return JSON.stringify({
             ok: false,
-            erro: `serviço "${servico.titulo}" está com status "${servico.status}" e não pode ser excluído — só orçamento ou encerrados (feito/rejeitado). Mude o status antes.`,
+            erro: `serviço "${servico.titulo}" está com status "${servico.status}" e não pode ser excluído — só triagem, cotação ou encerrados (feito/rejeitado). Mude o status antes.`,
           });
         }
         await prisma.servico.delete({ where: { id: servicoId } });
         return JSON.stringify({ ok: true, excluido: servico.titulo });
+      }
+
+      case 'mover_servico': {
+        const { servicoId, paraStatus } = moverServicoArgs.parse(args);
+        const servico = await prisma.servico.findUnique({
+          where: { id: servicoId },
+          select: { status: true, titulo: true },
+        });
+        if (!servico) return JSON.stringify({ ok: false, erro: 'serviço não encontrado' });
+        if (servico.status === paraStatus) {
+          return JSON.stringify({ ok: true, titulo: servico.titulo, status: paraStatus });
+        }
+
+        try {
+          validarTransicao(servico.status, paraStatus);
+        } catch (error) {
+          if (!(error instanceof TransicaoInvalidaError)) throw error;
+          return JSON.stringify({
+            ok: false,
+            erro: `"${servico.titulo}" está em "${STATUS_LABEL[servico.status]}" e não pode ir direto para "${STATUS_LABEL[paraStatus]}".`,
+            destinosPossiveis: transicoesValidas(servico.status),
+          });
+        }
+
+        // Mesma sequência do painel (ver aplicarTransicao em actions/servicos.ts):
+        // muda o status, registra no histórico e encerra lembretes de inatividade.
+        await prisma.$transaction(async (tx) => {
+          await tx.servico.update({
+            where: { id: servicoId },
+            data: { status: paraStatus, statusChangedAt: new Date() },
+          });
+          await tx.servicoStatusLog.create({
+            data: { servicoId, deStatus: servico.status, paraStatus },
+          });
+          await tx.lembrete.updateMany({
+            where: { servicoId, resolvido: false },
+            data: { resolvido: true },
+          });
+        });
+        return JSON.stringify({
+          ok: true,
+          titulo: servico.titulo,
+          de: servico.status,
+          para: paraStatus,
+        });
       }
 
       case 'criar_lembrete': {
