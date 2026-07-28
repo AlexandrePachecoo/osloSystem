@@ -85,4 +85,5 @@ export async function selecionarOrcamento(formData: FormData): Promise<void> {
 
   revalidatePath(`/servicos/${servicoId}`);
   revalidatePath('/servicos');
+  revalidatePath('/quadro');
 }
