@@ -31,6 +31,9 @@ src/
 
 ## Fase 1 — implementada
 
+> As fases abaixo são o histórico do projeto. O modelo de colunas e categorias
+> descrito na Fase 1 foi substituído na Fase 11 — ver "Quadro Kanban".
+
 - CRUD de `Servico` com máquina de estados validada:
   `orcamento → aprovado → em_andamento → feito`; `rejeitado` só a partir de `orcamento`/`aprovado`.
   Toda transição grava `ServicoStatusLog` na mesma transação.
@@ -159,6 +162,9 @@ src/
 
 ## Fase 10 — implementada (novo layout + Kanban)
 
+> A Fase 11 (adiante) trocou as colunas e categorias fixas desta fase por listas e
+> etiquetas criadas pelo usuário.
+
 ### Navegação em 6 módulos
 
 As 8 abas do topo viraram 6 módulos, agrupando telas correlatas:
@@ -174,6 +180,8 @@ As 8 abas do topo viraram 6 módulos, agrupando telas correlatas:
 
 As rotas antigas seguem funcionando (`/estoque`, `/funcionarios`, `/empresas` acendem
 "Recursos"); `/whatsapp` redireciona (308) para `/comunicacao`.
+
+## Fase 11 — implementada (quadro do usuário)
 
 ### Quadro Kanban
 
@@ -295,7 +303,7 @@ dentro de cada lista.
    ```bash
    curl -H "Authorization: Bearer $CRON_SECRET" http://localhost:3000/api/cron/lembretes
    ```
-   Reexecutar é seguro (não duplica lembretes). Para simular serviço parado, recue `statusChangedAt` no banco.
+   Reexecutar é seguro (não duplica lembretes). Para simular serviço parado, recue `movidoEm` no banco.
 
 ## Deploy na Vercel
 
@@ -329,5 +337,5 @@ dentro de cada lista.
 - Alternativa para o grupo de avisos (não coberto pela Cloud API).
 - Envio externo de lembretes e do relatório semanal (e-mail/WhatsApp).
 - Testes automatizados (as funções de `src/domain/` são puras e prontas para unit test —
-  a máquina de estados do quadro é o candidato mais óbvio).
+  as regras de papel/exclusão de lista em `coluna.ts` são o candidato mais óbvio).
 - Prévia (thumbnail) das imagens anexadas direto no card.
