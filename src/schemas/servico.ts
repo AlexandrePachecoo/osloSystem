@@ -67,6 +67,15 @@ export const mudarStatusSchema = z.object({
   paraStatus: servicoStatusSchema,
 });
 
+// "Adicionar um cartão" direto numa coluna do quadro (composer estilo Trello):
+// só o título, e o status é o da coluna onde o cartão nasceu. O resto
+// (categoria, prioridade, valor, responsável) se preenche depois, abrindo o
+// cartão — a graça do composer é não sair do quadro para registrar o chamado.
+export const cardRapidoSchema = z.object({
+  titulo: z.string().trim().min(1, 'Escreva um título para o cartão').max(200),
+  status: servicoStatusSchema,
+});
+
 // Drop de um card no quadro: o card muda de coluna e a coluna destino é
 // reordenada. `ordemIds` é a lista completa de ids da coluna destino na ordem
 // final desejada (já incluindo o card movido) — reescrever a coluna inteira é

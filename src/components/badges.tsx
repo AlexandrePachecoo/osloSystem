@@ -1,7 +1,9 @@
 import type { CategoriaServico, Prioridade, ServicoStatus } from '@/generated/prisma/enums';
 import { CATEGORIA_LABEL, PRIORIDADE_LABEL, STATUS_LABEL } from '@/lib/format';
 
-const STATUS_CORES: Record<ServicoStatus, string> = {
+// As três paletas são exportadas porque o card do quadro reaproveita as mesmas
+// cores em outro formato (etiqueta retangular estilo Trello, em vez de pílula).
+export const STATUS_CORES: Record<ServicoStatus, string> = {
   triagem: 'bg-rose-100 text-rose-800',
   orcamento: 'bg-amber-100 text-amber-800',
   aprovado: 'bg-blue-100 text-blue-800',
@@ -10,7 +12,7 @@ const STATUS_CORES: Record<ServicoStatus, string> = {
   rejeitado: 'bg-slate-200 text-slate-600',
 };
 
-const PRIORIDADE_CORES: Record<Prioridade, string> = {
+export const PRIORIDADE_CORES: Record<Prioridade, string> = {
   baixa: 'bg-slate-100 text-slate-600',
   media: 'bg-sky-100 text-sky-800',
   alta: 'bg-orange-100 text-orange-800',
@@ -18,7 +20,7 @@ const PRIORIDADE_CORES: Record<Prioridade, string> = {
 };
 
 // Tag de categoria do card — o "identificação rápida por cor" do quadro.
-const CATEGORIA_CORES: Record<CategoriaServico, string> = {
+export const CATEGORIA_CORES: Record<CategoriaServico, string> = {
   urgencia: 'bg-red-100 text-red-800',
   manutencao: 'bg-indigo-100 text-indigo-800',
   limpeza: 'bg-teal-100 text-teal-800',
