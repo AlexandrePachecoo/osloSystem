@@ -1,29 +1,38 @@
 import Link from 'next/link';
 import { prisma } from '@/lib/prisma';
-import { CategoriaBadge, PrioridadeBadge } from '@/components/badges';
-import { StatusQuickChange } from '@/components/status-quick-change';
-import { STATUS_LABEL, STATUS_ORDEM, formatarData, formatarMoeda } from '@/lib/format';
-import { servicoStatusSchema } from '@/schemas/servico';
-import type { CategoriaServico, ServicoStatus } from '@/generated/prisma/enums';
+import { EtiquetaBadge, PrioridadeBadge } from '@/components/badges';
+import { ColunaQuickChange } from '@/components/coluna-quick-change';
+import { formatarData, formatarMoeda } from '@/lib/format';
+import type { Prioridade } from '@/generated/prisma/enums';
 
 export const dynamic = 'force-dynamic';
 
-type Search = { status?: string };
+type Search = { coluna?: string };
 
 // Tabela filtrável das atividades — a visão "lista" do quadro (/quadro), útil
-// para varrer tudo de uma vez e para os atalhos de KPI do painel.
+// para varrer tudo de uma vez e para os atalhos de KPI do painel. O filtro é
+// por lista do quadro, que agora é criada pelo usuário.
 export default async function ServicosPage({
   searchParams,
 }: {
   searchParams: Promise<Search>;
 }) {
   const params = await searchParams;
-  const statusParse = servicoStatusSchema.safeParse(params.status);
-  const filtro: ServicoStatus | undefined = statusParse.success ? statusParse.data : undefined;
+
+  const colunas = await prisma.colunaQuadro.findMany({
+    orderBy: [{ ordem: 'asc' }, { createdAt: 'asc' }],
+    select: { id: true, nome: true, cor: true },
+  });
+
+  // Id de lista que não existe mais (link antigo, lista apagada) cai em "todos"
+  // em vez de mostrar tabela vazia.
+  const filtro = colunas.some((c) => c.id === params.coluna) ? params.coluna : undefined;
 
   const servicos = await prisma.servico.findMany({
-    where: filtro ? { status: filtro } : undefined,
+    where: filtro ? { colunaId: filtro } : undefined,
     include: {
+      coluna: { select: { id: true, nome: true, cor: true } },
+      etiquetas: { select: { id: true, nome: true, cor: true }, orderBy: { ordem: 'asc' } },
       empresa: { select: { nome: true } },
       responsavel: { select: { nome: true } },
     },
@@ -54,17 +63,17 @@ export default async function ServicosPage({
 
       <nav className="flex flex-wrap gap-1 rounded-lg border border-slate-200 bg-white p-1 text-sm">
         <FiltroTab href="/servicos" ativo={!filtro} label="Todos" />
-        {STATUS_ORDEM.map((s) => (
+        {colunas.map((c) => (
           <FiltroTab
-            key={s}
-            href={`/servicos?status=${s}`}
-            ativo={filtro === s}
-            label={STATUS_LABEL[s]}
+            key={c.id}
+            href={`/servicos?coluna=${c.id}`}
+            ativo={filtro === c.id}
+            label={c.nome}
           />
         ))}
       </nav>
 
-      <Tabela servicos={servicos} />
+      <Tabela servicos={servicos} colunas={colunas} />
     </div>
   );
 }
@@ -85,9 +94,9 @@ function FiltroTab({ href, ativo, label }: { href: string; ativo: boolean; label
 type ServicoLinha = {
   id: string;
   titulo: string;
-  status: ServicoStatus;
-  prioridade: 'baixa' | 'media' | 'alta' | 'urgente';
-  categoria: CategoriaServico;
+  colunaId: string;
+  prioridade: Prioridade;
+  etiquetas: { id: string; nome: string; cor: string }[];
   valorOrcamento: unknown;
   updatedAt: Date;
   empresa: { nome: string } | null;
@@ -95,7 +104,13 @@ type ServicoLinha = {
   responsavel: { nome: string } | null;
 };
 
-function Tabela({ servicos }: { servicos: ServicoLinha[] }) {
+function Tabela({
+  servicos,
+  colunas,
+}: {
+  servicos: ServicoLinha[];
+  colunas: { id: string; nome: string; cor: string }[];
+}) {
   if (servicos.length === 0) {
     return <p className="text-sm text-slate-500">Nenhuma atividade encontrada.</p>;
   }
@@ -105,8 +120,8 @@ function Tabela({ servicos }: { servicos: ServicoLinha[] }) {
         <thead className="border-b border-slate-200 bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
           <tr>
             <th className="px-4 py-3">Título</th>
-            <th className="px-4 py-3">Categoria</th>
-            <th className="px-4 py-3">Status</th>
+            <th className="px-4 py-3">Etiquetas</th>
+            <th className="px-4 py-3">Lista</th>
             <th className="px-4 py-3">Prioridade</th>
             <th className="px-4 py-3">Responsável</th>
             <th className="px-4 py-3">Empresa</th>
@@ -123,10 +138,15 @@ function Tabela({ servicos }: { servicos: ServicoLinha[] }) {
                 </Link>
               </td>
               <td className="px-4 py-3">
-                <CategoriaBadge categoria={s.categoria} />
+                <span className="flex flex-wrap gap-1">
+                  {s.etiquetas.map((e) => (
+                    <EtiquetaBadge key={e.id} etiqueta={e} />
+                  ))}
+                  {s.etiquetas.length === 0 && <span className="text-slate-400">—</span>}
+                </span>
               </td>
               <td className="px-4 py-3">
-                <StatusQuickChange id={s.id} status={s.status} />
+                <ColunaQuickChange id={s.id} colunaId={s.colunaId} colunas={colunas} />
               </td>
               <td className="px-4 py-3">
                 <PrioridadeBadge prioridade={s.prioridade} />

@@ -1,5 +1,5 @@
 import { prisma } from '@/lib/prisma';
-import { STATUS_LABEL, PRIORIDADE_LABEL, CATEGORIA_LABEL, formatarData } from '@/lib/format';
+import { PRIORIDADE_LABEL, formatarData } from '@/lib/format';
 
 // Janela de "recente" para o contexto do assistente/WhatsApp: últimos 7 dias.
 const JANELA_MS = 7 * 24 * 60 * 60 * 1000;
@@ -15,14 +15,15 @@ export async function montarContextoSistema(agora: Date = new Date()): Promise<s
 
   const [servicos, notas, ocorrencias, pendentes, estoque, mensagens] = await Promise.all([
     prisma.servico.findMany({
-      where: { status: { in: ['triagem', 'orcamento', 'aprovado', 'em_andamento'] } },
+      // "Em aberto" = tudo que não está numa lista de papel `encerrado`.
+      where: { coluna: { papel: { not: 'encerrado' } } },
       select: {
         titulo: true,
         descricao: true,
-        status: true,
+        coluna: { select: { nome: true } },
         prioridade: true,
-        categoria: true,
-        statusChangedAt: true,
+        etiquetas: { select: { nome: true }, orderBy: { ordem: 'asc' } },
+        movidoEm: true,
         empresaNome: true,
         empresa: { select: { nome: true } },
         responsavel: { select: { nome: true } },
@@ -68,13 +69,15 @@ export async function montarContextoSistema(agora: Date = new Date()): Promise<s
   const linhasServicos = servicos.map((s) => {
     const empresa = s.empresa?.nome ?? s.empresaNome;
     const partes = [
-      `- ${s.titulo} — ${STATUS_LABEL[s.status]}, prioridade ${PRIORIDADE_LABEL[s.prioridade]}`,
-      `categoria: ${CATEGORIA_LABEL[s.categoria]}`,
+      `- ${s.titulo} — ${s.coluna.nome}, prioridade ${PRIORIDADE_LABEL[s.prioridade]}`,
+      s.etiquetas.length > 0
+        ? `etiquetas: ${s.etiquetas.map((e) => e.nome).join(', ')}`
+        : null,
       s.responsavel ? `responsável: ${s.responsavel.nome}` : null,
       empresa ? `empresa: ${empresa}` : null,
       s.solicitanteNome ? `solicitado por: ${s.solicitanteNome}` : null,
       s.descricao ? `detalhes: ${s.descricao}` : null,
-      `desde ${formatarData(s.statusChangedAt)}`,
+      `desde ${formatarData(s.movidoEm)}`,
     ].filter(Boolean);
     return partes.join('; ');
   });
@@ -102,7 +105,7 @@ export async function montarContextoSistema(agora: Date = new Date()): Promise<s
   });
 
   return [
-    'Serviços do condomínio em aberto (triagem/cotação/aprovado/em andamento):',
+    'Serviços do condomínio em aberto (em listas não encerradas do quadro):',
     linhasServicos.length > 0 ? linhasServicos.join('\n') : '(nenhum serviço em aberto)',
     '',
     'Avisos e informações registradas pela administração:',

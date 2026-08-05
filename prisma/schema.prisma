@@ -17,25 +17,18 @@ enum Prioridade {
   urgente
 }
 
-// Colunas do quadro Kanban, na ordem em que aparecem. `triagem` é a entrada
-// (chamado recém-chegado, ainda sem cotação); `orcamento` é exibido como
-// "Em cotação" (ver STATUS_LABEL em src/lib/format.ts).
-enum ServicoStatus {
-  triagem
-  orcamento
-  aprovado
-  em_andamento
-  feito
-  rejeitado
-}
-
-// Tag de categorização do card — identificação rápida por cor no quadro.
-enum CategoriaServico {
-  urgencia
-  manutencao
-  limpeza
-  documentacao
-  outros
+// O que uma coluna significa para o resto do sistema. As colunas em si são
+// criadas pelo usuário (nome, cor, ordem), mas as automações precisam saber o
+// papel de cada uma:
+// - entrada:   onde cai chamado novo (WhatsApp e criação rápida). Uma só.
+// - andamento: trabalho em curso — conta como pendência, gera lembrete de
+//              inatividade e aparece no contexto da IA.
+// - encerrado: fim de linha (concluído, cancelado...). Sai das pendências e
+//              não gera lembrete.
+enum PapelColuna {
+  entrada
+  andamento
+  encerrado
 }
 
 enum RascunhoStatus {
@@ -83,15 +76,57 @@ model ItemEstoque {
   updatedAt        DateTime @updatedAt
 }
 
+// Coluna (lista) do quadro Kanban. Criada e nomeada pelo usuário — nome, cor e
+// posição são dados, não código. `cor` guarda o slug de uma paleta fixa
+// (ver src/lib/cores.ts): as classes do Tailwind precisam existir literalmente
+// no fonte, então a cor livre viraria classe inexistente.
+model ColunaQuadro {
+  id        String       @id @default(cuid())
+  nome      String
+  cor       String       @default("slate")
+  papel     PapelColuna  @default(andamento)
+  // Posição da coluna no quadro (menor = mais à esquerda).
+  ordem     Int          @default(0)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  servicos  Servico[]
+  movimentosDe   ServicoMovimento[] @relation("MovimentoDe")
+  movimentosPara ServicoMovimento[] @relation("MovimentoPara")
+
+  @@index([ordem])
+  @@index([papel])
+}
+
+// Etiqueta do cartão (a "label" do Trello) — também criada pelo usuário. Um
+// cartão pode ter várias; a relação é N:N implícita do Prisma.
+model Etiqueta {
+  id        String    @id @default(cuid())
+  nome      String
+  cor       String    @default("slate")
+  ordem     Int       @default(0)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  servicos  Servico[]
+
+  @@index([ordem])
+}
+
 model Servico {
   id              String             @id @default(cuid())
   titulo          String
   descricao       String?
   valorOrcamento  Decimal?           @db.Decimal(12, 2)
   prioridade      Prioridade         @default(media)
-  categoria       CategoriaServico   @default(outros)
-  status          ServicoStatus      @default(orcamento)
-  statusChangedAt DateTime           @default(now())
+  // Coluna em que o cartão está. Substituiu o enum de status: as colunas agora
+  // são criadas pelo usuário. Restrict porque coluna com cartão não se apaga —
+  // a action manda esvaziar antes (ver src/actions/colunas.ts).
+  colunaId        String
+  coluna          ColunaQuadro       @relation(fields: [colunaId], references: [id], onDelete: Restrict)
+  // Etiquetas aplicadas ao cartão (N:N) — substituíram o enum de categoria.
+  etiquetas       Etiqueta[]
+  // Quando o cartão mudou de coluna pela última vez: alimenta o "parado há N
+  // dias" e o cron de lembretes de inatividade.
+  movidoEm        DateTime           @default(now())
   // Posição do card dentro da coluna no quadro (menor = mais no topo).
   // Reescrita em bloco a cada drop — ver moverCardServico em src/actions/servicos.ts.
   ordem           Int                @default(0)
@@ -116,16 +151,15 @@ model Servico {
   mensagem        MensagemWhatsApp?  @relation(fields: [mensagemId], references: [id], onDelete: SetNull)
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
-  statusLogs      ServicoStatusLog[]
+  movimentos      ServicoMovimento[]
   lembretes       Lembrete[]
   orcamentos      Orcamento[]
   notas           NotaServico[]
   anexos          AnexoServico[]
 
-  @@index([status])
-  @@index([statusChangedAt])
-  @@index([categoria])
-  @@index([status, ordem])
+  @@index([colunaId])
+  @@index([movidoEm])
+  @@index([colunaId, ordem])
   @@index([responsavelId])
 }
 
@@ -174,15 +208,25 @@ model Orcamento {
   @@index([servicoId])
 }
 
-model ServicoStatusLog {
-  id         String         @id @default(cuid())
-  servicoId  String
-  servico    Servico        @relation(fields: [servicoId], references: [id], onDelete: Cascade)
-  deStatus   ServicoStatus? // null no log de criação
-  paraStatus ServicoStatus
-  createdAt  DateTime       @default(now())
+// Histórico de movimentação do cartão entre colunas.
+//
+// Guarda o id da coluna E o nome dela no momento do movimento: a coluna pode
+// ser renomeada ou apagada depois, e o histórico tem de continuar legível.
+// Por isso o id é opcional com SetNull e o nome é obrigatório.
+model ServicoMovimento {
+  id           String        @id @default(cuid())
+  servicoId    String
+  servico      Servico       @relation(fields: [servicoId], references: [id], onDelete: Cascade)
+  deColunaId   String? // null no movimento de criação
+  deColuna     ColunaQuadro? @relation("MovimentoDe", fields: [deColunaId], references: [id], onDelete: SetNull)
+  deNome       String?
+  paraColunaId String?
+  paraColuna   ColunaQuadro? @relation("MovimentoPara", fields: [paraColunaId], references: [id], onDelete: SetNull)
+  paraNome     String
+  createdAt    DateTime      @default(now())
 
   @@index([servicoId])
+  @@index([createdAt])
 }
 
 model Lembrete {

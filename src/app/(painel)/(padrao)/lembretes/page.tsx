@@ -7,9 +7,8 @@ import {
   retomarLembrete,
 } from '@/actions/lembretes';
 import { formatarData } from '@/lib/format';
-import { StatusBadge } from '@/components/badges';
+import { ColunaBadge } from '@/components/badges';
 import { LembreteForm } from '@/components/lembrete-form';
-import { STATUS_TERMINAIS } from '@/domain/servico-status';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,10 +17,14 @@ export default async function LembretesPage() {
     prisma.lembrete.findMany({
       orderBy: [{ resolvido: 'asc' }, { createdAt: 'desc' }],
       take: 100,
-      include: { servico: { select: { id: true, titulo: true, status: true } } },
+      include: {
+        servico: {
+          select: { id: true, titulo: true, coluna: { select: { nome: true, cor: true } } },
+        },
+      },
     }),
     prisma.servico.findMany({
-      where: { status: { notIn: [...STATUS_TERMINAIS] } },
+      where: { coluna: { papel: { not: 'encerrado' } } },
       select: { id: true, titulo: true },
       orderBy: { updatedAt: 'desc' },
     }),
@@ -64,7 +67,7 @@ export default async function LembretesPage() {
                   >
                     {l.servico.titulo}
                   </Link>{' '}
-                  <StatusBadge status={l.servico.status} />
+                  <ColunaBadge coluna={l.servico.coluna} />
                 </>
               ) : (
                 <span className="font-medium text-slate-600">Lembrete avulso</span>

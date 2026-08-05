@@ -10,7 +10,7 @@ import {
   excluirJornal,
 } from '@/actions/portaria';
 import { ConfirmDeleteButton } from '@/components/confirm-delete-button';
-import type { ActionState } from '@/actions/servicos';
+import type { ActionState } from '@/lib/action-state';
 
 export type JornalView = {
   id: string;

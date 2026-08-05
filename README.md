@@ -22,7 +22,7 @@ src/
   app/api/cron/       rotas de cron (Bearer CRON_SECRET)
   app/api/anexos/     download de anexo por URL assinada (sessão de admin)
   actions/            Server Actions (Zod → domínio → Prisma)
-  domain/             regras puras (máquina de estados de Servico)
+  domain/             regras puras (papéis das listas do quadro)
   schemas/            schemas Zod de entrada
   lib/                prisma singleton, env validada, sessão, cron-auth, storage
   components/         UI compartilhada (inclui o quadro Kanban)
@@ -177,53 +177,76 @@ As rotas antigas seguem funcionando (`/estoque`, `/funcionarios`, `/empresas` ac
 
 ### Quadro Kanban
 
-- **Coluna nova `triagem`** antes de "Em cotação" (o valor `orcamento` do enum é exibido
-  como *Em cotação*, e `feito` como *Concluído*). Ordem das colunas:
-  Triagem → Em cotação → Aprovado → Em andamento → Concluído (+ Rejeitado).
-- **Arrastar e soltar** com `@dnd-kit`: funciona com mouse, **toque** e **teclado**
-  (Tab até o card, Espaço, setas, Espaço). Movimento aparece na hora (estado otimista) e
-  reverte com mensagem se o servidor recusar. Coluna que a máquina de estados não aceita
-  fica esmaecida e não recebe o drop.
-- **Ordem dentro da coluna** persiste (`Servico.ordem`): reordenar não muda status nem
-  gera log; mudar de coluna passa por `aplicarTransicao` (valida, grava
-  `ServicoStatusLog`, encerra lembretes de inatividade) — igual ao `<select>` de status
-  da tabela `/servicos` e ao menu "⋯" do cartão, os caminhos alternativos ao arraste.
-- **Voltas liberadas** na máquina de estados (`aprovado → orcamento`,
-  `em_andamento → aprovado`, `feito → em_andamento`, `rejeitado → triagem`): num quadro
-  arrastável um drop errado precisa ser reversível. Toda transição — inclusive as de
-  volta — continua no histórico.
-- **Cards** trazem etiquetas coloridas de categoria (🚨 Urgência, 🔧 Manutenção,
-  🧹 Limpeza, 📄 Documentação, 📌 Outros) e de prioridade, valor, contadores
-  💰 orçamentos / 📎 anexos / 💬 notas, ⏰ quando há lembrete em aberto, o tempo
-  🕐 sem mudança de status (destacado em âmbar a partir de 7 dias, exceto em cartões
-  encerrados) e um avatar com as iniciais do responsável interno (`Funcionario`) ou da
-  empresa terceirizada. Prioridade **alta/urgente** ganha faixa colorida no topo (a
-  "capa" do cartão).
-- **Card expandido** é a página `/servicos/[id]`: orçamentos, **anexos**, **notas** e
-  histórico de status.
+**As listas e as etiquetas são criadas pelo usuário** (`ColunaQuadro` e
+`Etiqueta`) — nome, cor e posição são dados, não código. O que sobrou fixo é o
+**papel** de cada lista, que é o que as automações leem:
+
+| Papel | O que significa |
+| --- | --- |
+| `entrada` | onde cai chamado novo (WhatsApp e criação rápida). Só uma lista pode ter |
+| `andamento` | trabalho em curso: conta como pendência e gera lembrete de inatividade |
+| `encerrado` | fim de linha: sai das pendências e para de gerar lembrete |
+
+A migração `20260806000000_colunas_e_etiquetas` converte o que existia: cada
+valor do antigo enum `ServicoStatus` virou uma lista (com o rótulo que a tela já
+mostrava) e cada `CategoriaServico` virou uma etiqueta. Nenhum cartão mudou de
+lugar e o histórico continua completo.
+
+- **Sem máquina de estados**: com listas do usuário não existe transição
+  proibida — qualquer cartão vai para qualquer lista, como no Trello. Quem conta
+  a viagem é o histórico (`ServicoMovimento`), que guarda o **nome** da lista
+  junto do id, para continuar legível depois de renomear ou apagar a lista.
+- **Arrastar e soltar** com `@dnd-kit`: funciona com mouse, **toque** (arraste
+  começa após segurar 200 ms, para não brigar com o gesto de rolar) e **teclado**
+  (Tab até o cartão, Espaço, setas, Espaço). O movimento aparece na hora (estado
+  otimista) e reverte com mensagem se o servidor recusar.
+- **Ordem dentro da lista** persiste (`Servico.ordem`): reordenar não muda de
+  lista nem gera histórico; mudar de lista passa por `aplicarMovimento` (grava
+  `ServicoMovimento` e encerra lembretes de inatividade) — igual ao `<select>`
+  da tabela `/servicos`, ao menu "⋯" do cartão e ao modal.
+- **Cartões** trazem as etiquetas aplicadas (quantas o usuário quiser), a
+  prioridade, o valor, contadores 💰 orçamentos / 📎 anexos / 💬 notas, ⏰ quando
+  há lembrete em aberto, o tempo 🕐 sem sair da lista (âmbar a partir de 7 dias,
+  exceto em lista encerrada) e um avatar com as iniciais do responsável interno
+  (`Funcionario`) ou da empresa terceirizada. Prioridade **alta/urgente** ganha
+  faixa colorida no topo (a "capa" do cartão).
 
 #### Funções no estilo Trello
 
-O quadro é a tela de largura cheia do painel — por isso `/quadro` fica fora do grupo de
-rotas `(padrao)`, que centraliza as demais telas em `max-w-6xl`. As listas ficam lado a
-lado com rolagem horizontal do board e rolagem vertical dentro de cada lista.
+O quadro é a tela de largura cheia do painel — por isso `/quadro` fica fora do
+grupo de rotas `(padrao)`, que centraliza as demais telas em `max-w-6xl`. As
+listas ficam lado a lado com rolagem horizontal do board e rolagem vertical
+dentro de cada lista.
 
-- **Adicionar um cartão** direto no rodapé (ou no "+" do cabeçalho) de qualquer lista:
-  digita o título, Enter cria — Shift+Enter quebra linha, Esc fecha. O cartão nasce já no
-  status daquela coluna e no fim da lista (`criarCardRapido`); o resto se preenche depois,
-  abrindo o cartão. O composer continua aberto para o próximo.
-- **Busca e filtros** no cabeçalho do quadro: texto (título, morador, responsável,
-  empresa), categoria, prioridade e "parados há 7+ dias". Filtrar é só visual — a lista
-  completa continua sendo a fonte da ordem enviada ao servidor, então um filtro ativo
-  nunca embaralha a posição dos cartões escondidos. O contador da lista vira
-  `visíveis/total`.
-- **Menu "⋯" do cartão**: abrir, editar, mover para uma coluna válida ou excluir (quando
-  a máquina de estados permite) sem sair do quadro. Abre em modal por portal — a lista
-  rola sozinha e cortaria um popover ancorado.
-- **Recolher lista**: vira uma faixa estreita com o nome na vertical e a contagem;
-  clicar expande de novo.
-- **Cabeçalho da lista** mostra a contagem e a **soma dos valores** dos cartões visíveis.
-- **Toque**: o arraste começa após segurar 200 ms, para não brigar com o gesto de rolar.
+- **Criar lista** em "+ Adicionar outra lista", no fim do quadro. O menu "⋯" de
+  cada lista renomeia, troca a cor (paleta fechada — ver adiante), define o papel,
+  move para os lados e exclui. Excluir é bloqueado com explicação quando a lista
+  tem cartões, é a última do quadro ou é a única de entrada.
+- **Criar etiqueta** no botão "Etiquetas" da barra (gerenciador completo) ou
+  direto dentro do cartão, em "+ nova" — nesse caso ela já entra marcada.
+  Excluir uma etiqueta a tira dos cartões sem apagar cartão nenhum.
+- **Cores** vêm de uma paleta fechada (`src/lib/cores.ts`): o Tailwind gera CSS
+  varrendo o fonte, então cor livre viraria classe inexistente.
+- **Adicionar um cartão** no rodapé (ou no "+" do cabeçalho) de qualquer lista:
+  digita o título, Enter cria — Shift+Enter quebra linha, Esc fecha. O cartão
+  nasce na lista clicada e no fim dela; o resto se preenche no cartão. O composer
+  continua aberto para o próximo.
+- **Abrir o cartão não troca de página**: um clique abre o modal com tudo
+  (título, descrição, etiquetas, lista, prioridade, valor, responsável, empresa,
+  solicitante, orçamentos, anexos, notas e histórico) e edição inline.
+  Ctrl/Cmd+clique continua abrindo `/servicos/[id]` numa aba nova, e o link
+  "abrir em página inteira" segue no modal.
+- **Busca e filtros** no cabeçalho: texto (título, morador, responsável,
+  empresa), etiquetas, prioridade e "parados há 7+ dias". Filtrar é só visual — a
+  lista completa continua sendo a fonte da ordem enviada ao servidor, então um
+  filtro ativo nunca embaralha a posição dos cartões escondidos. O contador da
+  lista vira `visíveis/total`.
+- **Recolher lista**: vira uma faixa estreita com o nome na vertical e a
+  contagem; clicar expande de novo.
+- **Cabeçalho da lista** mostra a contagem e a **soma dos valores** dos cartões
+  visíveis.
+- **Card expandido** também segue existindo como página (`/servicos/[id]`), para
+  link direto.
 
 ### Anexos e notas do card
 
@@ -237,21 +260,24 @@ lado com rolagem horizontal do board e rolagem vertical dentro de cada lista.
 
 ### Automação (nada é enviado ao morador)
 
-- **Chamado do WhatsApp vira card na Triagem**: a classificação da IA passou a devolver
-  também `acao` (`chamado` | `duvida`), `categoria` e `titulo`. Quando é **chamado**, o
-  pipeline (`src/lib/whatsapp/pipeline.ts`) cria o `Servico` em `triagem` (com categoria,
-  prioridade, solicitante e vínculo 1:1 com a mensagem), grava o log inicial e cria um
-  **`Lembrete` para o síndico** — o gatilho *Notifica Síndico* da coluna. Uma **dúvida**
+- **Chamado do WhatsApp vira card na lista de entrada**: a classificação da IA devolve
+  também `acao` (`chamado` | `duvida`), `etiqueta` e `titulo`. As etiquetas disponíveis
+  são passadas no prompt e no enum do schema — a IA escolhe entre as que o usuário criou,
+  ou nenhuma. Quando é **chamado**, o pipeline (`src/lib/whatsapp/pipeline.ts`) cria o
+  `Servico` na lista de papel `entrada` (com etiqueta, prioridade, solicitante e vínculo
+  1:1 com a mensagem), grava o movimento inicial e cria um **`Lembrete` para o síndico**. Uma **dúvida**
   não gera card. Reentrega do webhook não duplica (dedupe por `externalId` +
   `Servico.mensagemId` único), e falha da IA não cria nada: a mensagem entra crua na fila.
 - **Nenhum aviso automático ao morador.** Os gatilhos "Aviso ao Morador" e "Pesquisa de
   Satisfação" da proposta original **não** foram implementados: mover um card não dispara
   mensagem nenhuma. A fila do WhatsApp segue como sempre — aprovar e enviar são manuais.
-  Por isso só a coluna Triagem exibe rótulo de gatilho no quadro: é a única com automação
-  de verdade.
-- **Assistente** ganhou a ferramenta `mover_servico` (move card de coluna validando a
-  transição) e passou a preencher/ler categoria, responsável e solicitante. O contexto da
-  IA (`src/lib/contexto-ia.ts`) inclui esses campos e os cards em triagem.
+  Por isso só a lista de entrada exibe rótulo de gatilho no quadro: é a única com
+  automação de verdade.
+- **Assistente** tem a ferramenta `mover_servico` (move o cartão de lista, gravando o
+  histórico) e trabalha com os nomes das listas e etiquetas do usuário: as definições das
+  ferramentas são montadas a cada conversa a partir do banco, e os nomes disponíveis vão
+  no prompt. O contexto da IA (`src/lib/contexto-ia.ts`) traz os cartões de toda lista
+  não encerrada, com lista e etiquetas.
 
 ## Rodando local
 

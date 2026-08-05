@@ -10,7 +10,7 @@ import {
   atualizarRascunhoSchema,
   mensagemIdSchema,
 } from '@/schemas/mensagem';
-import type { ActionState } from '@/actions/servicos';
+import type { ActionState } from '@/lib/action-state';
 import type { RascunhoStatus } from '@/generated/prisma/enums';
 
 // Transições válidas do rascunho — tudo manual, nada automático:

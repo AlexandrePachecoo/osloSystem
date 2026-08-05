@@ -1,9 +1,11 @@
 'use client';
 
 import { useActionState } from 'react';
-import { criarServico, atualizarServico, type ActionState } from '@/actions/servicos';
-import { CATEGORIA_LABEL, CATEGORIA_ORDEM, PRIORIDADE_LABEL } from '@/lib/format';
-import { Prioridade, type CategoriaServico } from '@/generated/prisma/enums';
+import { criarServico, atualizarServico } from '@/actions/servicos';
+import type { ActionState } from '@/lib/action-state';
+import { PRIORIDADE_LABEL } from '@/lib/format';
+import { corEtiqueta, corSolida } from '@/lib/cores';
+import { Prioridade } from '@/generated/prisma/enums';
 
 export type ServicoFormDefaults = {
   id?: string;
@@ -11,7 +13,8 @@ export type ServicoFormDefaults = {
   descricao?: string;
   valorOrcamento?: string;
   prioridade?: Prioridade;
-  categoria?: CategoriaServico;
+  colunaId?: string;
+  etiquetaIds?: string[];
   empresaId?: string;
   empresaNome?: string;
   responsavelId?: string;
@@ -24,11 +27,15 @@ export function ServicoForm({
   defaults = {},
   empresas,
   funcionarios,
+  colunas,
+  etiquetas,
 }: {
   modo: 'criar' | 'editar';
   defaults?: ServicoFormDefaults;
   empresas: { id: string; nome: string }[];
   funcionarios: { id: string; nome: string; funcao: string }[];
+  colunas: { id: string; nome: string; cor: string }[];
+  etiquetas: { id: string; nome: string; cor: string }[];
 }) {
   const action = modo === 'criar' ? criarServico : atualizarServico;
   const [state, formAction, pending] = useActionState<ActionState, FormData>(action, {
@@ -62,18 +69,25 @@ export function ServicoForm({
 
       <div className="grid grid-cols-2 gap-4">
         <label className="block text-sm">
-          <span className="mb-1 block font-medium text-slate-700">Categoria</span>
+          <span className="mb-1 block font-medium text-slate-700">Lista do quadro *</span>
           <select
-            name="categoria"
-            defaultValue={defaults.categoria ?? 'outros'}
+            name="colunaId"
+            required
+            defaultValue={defaults.colunaId ?? colunas[0]?.id ?? ''}
             className={inputCls}
           >
-            {CATEGORIA_ORDEM.map((c) => (
-              <option key={c} value={c}>
-                {CATEGORIA_LABEL[c]}
+            {colunas.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.nome}
               </option>
             ))}
           </select>
+          <span className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+            {colunas.map((c) => (
+              <span key={c.id} className={`h-2 w-2 rounded-full ${corSolida(c.cor)}`} />
+            ))}
+            Em que coluna do quadro o cartão fica.
+          </span>
         </label>
 
         <label className="block text-sm">
@@ -118,6 +132,33 @@ export function ServicoForm({
           </select>
         </label>
       </div>
+
+      <fieldset className="block text-sm">
+        <legend className="mb-1 block font-medium text-slate-700">Etiquetas</legend>
+        {etiquetas.length === 0 ? (
+          <p className="text-xs text-slate-400">
+            Nenhuma etiqueta criada ainda — dá para criar direto no quadro.
+          </p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {etiquetas.map((e) => (
+              <label
+                key={e.id}
+                className={`flex cursor-pointer items-center gap-1.5 rounded px-2 py-1 text-xs font-medium ${corEtiqueta(e.cor)}`}
+              >
+                <input
+                  type="checkbox"
+                  name="etiquetaIds"
+                  value={e.id}
+                  defaultChecked={defaults.etiquetaIds?.includes(e.id)}
+                  className="h-3 w-3"
+                />
+                {e.nome}
+              </label>
+            ))}
+          </div>
+        )}
+      </fieldset>
 
       <div className="grid grid-cols-2 gap-4">
         <label className="block text-sm">
@@ -181,7 +222,7 @@ export function ServicoForm({
           className={inputCls}
         />
         <span className="mt-1 block text-xs text-slate-400">
-          Sem mudança de status nesse prazo, um lembrete é criado. Resolver o lembrete adia o
+          Sem mudar de lista nesse prazo, um lembrete é criado. Resolver o lembrete adia o
           próximo aviso pelo mesmo prazo.
         </span>
       </label>

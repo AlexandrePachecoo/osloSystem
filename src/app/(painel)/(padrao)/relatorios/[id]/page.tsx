@@ -3,10 +3,8 @@ import type { ReactNode } from 'react';
 import { notFound } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
 import { CopyButton } from '@/components/copy-button';
-import { StatusBadge, PrioridadeBadge } from '@/components/badges';
+import { PrioridadeBadge } from '@/components/badges';
 import {
-  STATUS_LABEL,
-  STATUS_ORDEM,
   PRIORIDADE_LABEL,
   PRIORIDADE_ORDEM,
   formatarData,
@@ -105,10 +103,10 @@ export default async function RelatorioDetalhePage({
       )}
 
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        {STATUS_ORDEM.map((status) => (
-          <div key={status} className="rounded-lg border border-slate-200 bg-white p-4">
-            <div className="text-2xl font-semibold">{dados.porStatus[status] ?? 0}</div>
-            <div className="mt-1 text-sm text-slate-500">{STATUS_LABEL[status]}</div>
+        {(dados.porColuna ?? []).map((coluna) => (
+          <div key={coluna.nome} className="rounded-lg border border-slate-200 bg-white p-4">
+            <div className="text-2xl font-semibold">{coluna.total}</div>
+            <div className="mt-1 truncate text-sm text-slate-500">{coluna.nome}</div>
           </div>
         ))}
       </section>
@@ -128,7 +126,7 @@ export default async function RelatorioDetalhePage({
                   {s.titulo}
                 </Link>
                 <PrioridadeBadge prioridade={s.prioridade} />
-                <StatusBadge status={s.status} />
+                <span className="text-slate-500">{s.coluna}</span>
               </li>
             ))}
           </ul>
@@ -191,8 +189,8 @@ export default async function RelatorioDetalhePage({
                   }).format(new Date(m.em))}
                 </span>{' '}
                 — <strong>{m.servicoTitulo}</strong>:{' '}
-                {m.de ? `${STATUS_LABEL[m.de]} → ` : 'criado como '}
-                {STATUS_LABEL[m.para]}
+                {m.de ? `${m.de} → ` : 'criado em '}
+                {m.para}
               </li>
             ))}
           </ul>

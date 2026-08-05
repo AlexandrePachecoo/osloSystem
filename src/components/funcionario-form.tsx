@@ -2,7 +2,7 @@
 
 import { useActionState } from 'react';
 import { criarFuncionario, atualizarFuncionario } from '@/actions/funcionarios';
-import type { ActionState } from '@/actions/servicos';
+import type { ActionState } from '@/lib/action-state';
 import type { FuncionarioStatus } from '@/generated/prisma/enums';
 
 export type FuncionarioDefaults = {

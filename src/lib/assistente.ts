@@ -2,14 +2,9 @@ import { z } from 'zod';
 import { env } from '@/lib/env';
 import { prisma } from '@/lib/prisma';
 import { montarContextoSistema } from '@/lib/contexto-ia';
-import { CategoriaServico, Prioridade } from '@/generated/prisma/enums';
-import {
-  TransicaoInvalidaError,
-  podeExcluirServico,
-  transicoesValidas,
-  validarTransicao,
-} from '@/domain/servico-status';
-import { STATUS_LABEL } from '@/lib/format';
+import { Prioridade } from '@/generated/prisma/enums';
+import { podeExcluirCartao } from '@/domain/coluna';
+import type { PapelColuna } from '@/generated/prisma/enums';
 
 // Assistente de gerenciamento do painel: conversa com o admin e executa
 // ações no sistema via function calling da OpenAI. Exemplos:
@@ -26,11 +21,11 @@ Regras:
 - Responda sempre em português do Brasil, curto e direto (1 a 4 frases).
 - Quando o administrador relatar um fato que corresponde a uma ação (problema sendo resolvido → criar serviço; aviso/informação para os moradores → salvar contexto; coisa a não esquecer → criar lembrete; material usado/comprado → movimentar estoque), execute a ação em vez de apenas responder.
 - Um lembrete pode ser agendado para uma data futura ("me lembra de cobrar a empresa X dia 20", "semana que vem"): calcule a data absoluta (YYYY-MM-DD) a partir da data atual informada e passe em agendadoPara. Sem data explícita, deixe null (vale desde já).
-- Status do serviço (as colunas do quadro): "triagem" para um chamado recém-relatado que ainda vai ser avaliado. Se alguém JÁ está executando, consertando, mexendo, já comprou/usou material ou a obra começou → "em_andamento". Se já é um problema a levantar orçamento com prestadores → "orcamento" (a coluna "Em cotação"). Use "aprovado" quando um orçamento já foi escolhido mas o trabalho ainda não começou. Na dúvida entre cotação e andamento, havendo alguém já trabalhando, escolha "em_andamento". Ex.: "o Paulo está resolvendo o vazamento no S1" → serviço "em_andamento".
-- Categoria do serviço: "urgencia" (risco imediato), "manutencao" (consertos, obras, equipamentos), "limpeza" (higiene, lixo, jardinagem), "documentacao" (boletos, atas, contratos, regras) ou "outros".
-- Para mover um serviço de coluna, use listar_servicos para achar o servicoId e chame mover_servico. O fluxo natural é triagem → cotação → aprovado → em andamento → concluído; voltas existem para corrigir erro. Se a transição for inválida, a ferramenta devolve os destinos possíveis — explique ao síndico em vez de insistir.
+- As listas do quadro e as etiquetas são criadas pelo próprio síndico: os nomes disponíveis vão listados adiante. Escolha sempre um nome existente, pelo nome exato. Não invente lista nem etiqueta nova.
+- Ao criar um serviço, escolha a lista que corresponde ao estágio relatado (ex.: alguém já executando → a lista de trabalho em curso; problema novo ainda sem ninguém → a lista de entrada ou de cotação, conforme os nomes existentes).
+- Para mover um serviço de lista, use listar_servicos para achar o servicoId e chame mover_servico. Qualquer lista pode receber qualquer cartão.
 - Valor/custo/orçamento em reais (ex.: "ficou em 2 mil", "R$ 2.000", "custou 2000"): passe SÓ o número em valorOrcamento ao criar o serviço. Nunca escreva o valor apenas na descrição — o campo próprio é valorOrcamento.
-- Para excluir um serviço, use listar_servicos antes para descobrir o servicoId e então chame excluir_servico. Só dá para excluir serviços em orçamento ou já encerrados (feito/rejeitado); se o serviço estiver aprovado ou em andamento, explique que é preciso mudar o status antes.
+- Para excluir um serviço, use listar_servicos antes para descobrir o servicoId e então chame excluir_servico. Só dá para excluir cartão que está numa lista de entrada ou já encerrada; no meio do fluxo, explique que é preciso mover o cartão antes.
 - Avisos e informações gerais (eventos, obras, mudanças de regra) devem ser salvos como contexto: eles alimentam as respostas automáticas do WhatsApp aos moradores.
 - Depois de executar uma ação, confirme em uma frase o que foi feito.
 - Se faltar informação essencial (ex.: título do serviço impossível de deduzir), pergunte antes de agir. Não invente dados.
@@ -44,18 +39,18 @@ const criarServicoArgs = z.object({
   descricao: z.string().trim().max(5000).nullish(),
   // Valor estimado/orçado do serviço, em reais. Vai no campo próprio, nunca na descrição.
   valorOrcamento: z.number().nonnegative().nullish(),
-  status: z.enum(['triagem', 'orcamento', 'aprovado', 'em_andamento']).default('orcamento'),
+  // Nome da lista do quadro (dados do usuário) — resolvido para o id no executor.
+  lista: z.string().trim().min(1),
   prioridade: z.enum(Prioridade).default('media'),
-  categoria: z.enum(CategoriaServico).default('outros'),
+  // Nome de uma etiqueta existente, ou '' para nenhuma.
+  etiqueta: z.string().trim().default(''),
   empresaNome: z.string().trim().max(200).nullish(),
   // Morador que abriu o chamado, quando citado.
   solicitanteNome: z.string().trim().max(200).nullish(),
 });
 
 const listarServicosArgs = z.object({
-  status: z
-    .enum(['triagem', 'orcamento', 'aprovado', 'em_andamento', 'feito', 'rejeitado'])
-    .nullish(),
+  lista: z.string().trim().nullish(),
 });
 
 const excluirServicoArgs = z.object({
@@ -64,8 +59,21 @@ const excluirServicoArgs = z.object({
 
 const moverServicoArgs = z.object({
   servicoId: z.string().min(1),
-  paraStatus: z.enum(['triagem', 'orcamento', 'aprovado', 'em_andamento', 'feito', 'rejeitado']),
+  paraLista: z.string().trim().min(1),
 });
+
+// Listas e etiquetas do quadro no momento da conversa. Como são dados do
+// usuário, os enums das ferramentas e os nomes citados no prompt precisam ser
+// montados a cada requisição.
+export type CatalogoQuadro = {
+  colunas: { id: string; nome: string; papel: PapelColuna }[];
+  etiquetas: { id: string; nome: string }[];
+};
+
+function acharPorNome<T extends { nome: string }>(itens: T[], nome: string): T | undefined {
+  const alvo = nome.trim().toLowerCase();
+  return itens.find((i) => i.nome.trim().toLowerCase() === alvo);
+}
 
 const criarLembreteArgs = z.object({
   mensagem: z.string().trim().min(1).max(1000),
@@ -90,31 +98,26 @@ const movimentarEstoqueArgs = z.object({
   tipo: z.enum(['adicionar', 'retirar']),
 });
 
-const TOOL_DEFS = [
+function montarToolDefs(catalogo: CatalogoQuadro) {
+  const nomesListas = catalogo.colunas.map((c) => c.nome);
+  const nomesEtiquetas = catalogo.etiquetas.map((e) => e.nome);
+  return [
   {
     type: 'function' as const,
     function: {
       name: 'listar_servicos',
       description:
-        'Lista os serviços/cards do condomínio (título, status, prioridade, categoria, responsável, empresa). Filtre por status se fizer sentido.',
+        'Lista os serviços/cards do condomínio (título, lista do quadro, prioridade, etiquetas, responsável, empresa). Filtre por lista se fizer sentido.',
       parameters: {
         type: 'object',
         properties: {
-          status: {
+          lista: {
             type: ['string', 'null'],
-            enum: [
-              'triagem',
-              'orcamento',
-              'aprovado',
-              'em_andamento',
-              'feito',
-              'rejeitado',
-              null,
-            ],
-            description: 'Filtrar por status; null para todos.',
+            enum: [...nomesListas, null],
+            description: 'Filtrar por lista do quadro; null para todas.',
           },
         },
-        required: ['status'],
+        required: ['lista'],
         additionalProperties: false,
       },
     },
@@ -124,7 +127,7 @@ const TOOL_DEFS = [
     function: {
       name: 'criar_servico',
       description:
-        'Cria um serviço no sistema. Use status "em_andamento" quando alguém já está executando/consertando o problema (ainda que só tenha comprado material ou começado), "orcamento" para um problema novo ainda sem ninguém contratado. Se houver valor em reais, use valorOrcamento — não jogue o valor na descrição.',
+        'Cria um serviço no sistema, numa das listas do quadro. Escolha a lista que corresponde ao estágio relatado. Se houver valor em reais, use valorOrcamento — não jogue o valor na descrição.',
       parameters: {
         type: 'object',
         properties: {
@@ -139,15 +142,17 @@ const TOOL_DEFS = [
             description:
               'Valor do orçamento em reais, só o número (ex.: 2000 para "R$ 2.000" ou "2 mil"). null se não houver valor citado.',
           },
-          status: {
+          lista: {
             type: 'string',
-            enum: ['triagem', 'orcamento', 'aprovado', 'em_andamento'],
+            enum: nomesListas,
+            description: 'Lista do quadro em que o cartão nasce.',
           },
           prioridade: { type: 'string', enum: ['baixa', 'media', 'alta', 'urgente'] },
-          categoria: {
+          etiqueta: {
             type: 'string',
-            enum: ['urgencia', 'manutencao', 'limpeza', 'documentacao', 'outros'],
-            description: 'Tag do card no quadro.',
+            // '' sempre entra: é a saída para "nenhuma etiqueta serve".
+            enum: ['', ...nomesEtiquetas],
+            description: 'Etiqueta do cartão; "" quando nenhuma se aplica.',
           },
           empresaNome: {
             type: ['string', 'null'],
@@ -162,9 +167,9 @@ const TOOL_DEFS = [
           'titulo',
           'descricao',
           'valorOrcamento',
-          'status',
+          'lista',
           'prioridade',
-          'categoria',
+          'etiqueta',
           'empresaNome',
           'solicitanteNome',
         ],
@@ -177,18 +182,18 @@ const TOOL_DEFS = [
     function: {
       name: 'mover_servico',
       description:
-        'Move um serviço para outra coluna do quadro (muda o status), registrando no histórico. Use listar_servicos antes para obter o servicoId. Se a transição não for permitida, a resposta traz os destinos possíveis.',
+        'Move um serviço para outra lista do quadro, registrando no histórico. Use listar_servicos antes para obter o servicoId.',
       parameters: {
         type: 'object',
         properties: {
           servicoId: { type: 'string', description: 'ID do serviço, obtido em listar_servicos.' },
-          paraStatus: {
+          paraLista: {
             type: 'string',
-            enum: ['triagem', 'orcamento', 'aprovado', 'em_andamento', 'feito', 'rejeitado'],
-            description: 'Coluna de destino.',
+            enum: nomesListas,
+            description: 'Lista de destino.',
           },
         },
-        required: ['servicoId', 'paraStatus'],
+        required: ['servicoId', 'paraLista'],
         additionalProperties: false,
       },
     },
@@ -277,29 +282,42 @@ const TOOL_DEFS = [
         additionalProperties: false,
       },
     },
-  },
-];
+    },
+  ];
+}
 
-async function executarFerramenta(nome: string, argsJson: string): Promise<string> {
+async function executarFerramenta(
+  nome: string,
+  argsJson: string,
+  catalogo: CatalogoQuadro,
+): Promise<string> {
   try {
     const args: unknown = JSON.parse(argsJson);
 
     switch (nome) {
       case 'listar_servicos': {
-        const { status } = listarServicosArgs.parse(args);
+        const { lista } = listarServicosArgs.parse(args);
+        const coluna = lista ? acharPorNome(catalogo.colunas, lista) : undefined;
+        if (lista && !coluna) {
+          return JSON.stringify({
+            ok: false,
+            erro: `não existe lista chamada "${lista}"`,
+            listasDisponiveis: catalogo.colunas.map((c) => c.nome),
+          });
+        }
         const servicos = await prisma.servico.findMany({
-          where: status ? { status } : undefined,
+          where: coluna ? { colunaId: coluna.id } : undefined,
           select: {
             id: true,
             titulo: true,
-            status: true,
+            coluna: { select: { nome: true } },
             prioridade: true,
-            categoria: true,
+            etiquetas: { select: { nome: true }, orderBy: { ordem: 'asc' } },
             empresaNome: true,
             empresa: { select: { nome: true } },
             responsavel: { select: { nome: true } },
             solicitanteNome: true,
-            statusChangedAt: true,
+            movidoEm: true,
           },
           orderBy: { updatedAt: 'desc' },
           take: 30,
@@ -308,34 +326,46 @@ async function executarFerramenta(nome: string, argsJson: string): Promise<strin
           servicos.map((s) => ({
             id: s.id,
             titulo: s.titulo,
-            status: s.status,
+            lista: s.coluna.nome,
             prioridade: s.prioridade,
-            categoria: s.categoria,
+            etiquetas: s.etiquetas.map((e) => e.nome),
             empresa: s.empresa?.nome ?? s.empresaNome ?? null,
             responsavel: s.responsavel?.nome ?? null,
             solicitante: s.solicitanteNome,
-            desde: s.statusChangedAt.toISOString(),
+            desde: s.movidoEm.toISOString(),
           })),
         );
       }
 
       case 'criar_servico': {
         const dados = criarServicoArgs.parse(args);
+        const coluna = acharPorNome(catalogo.colunas, dados.lista);
+        if (!coluna) {
+          return JSON.stringify({
+            ok: false,
+            erro: `não existe lista chamada "${dados.lista}"`,
+            listasDisponiveis: catalogo.colunas.map((c) => c.nome),
+          });
+        }
+        const etiqueta = dados.etiqueta
+          ? acharPorNome(catalogo.etiquetas, dados.etiqueta)
+          : undefined;
+
         const servico = await prisma.$transaction(async (tx) => {
           const criado = await tx.servico.create({
             data: {
               titulo: dados.titulo,
               descricao: dados.descricao ?? null,
               valorOrcamento: dados.valorOrcamento ?? null,
-              status: dados.status,
+              colunaId: coluna.id,
               prioridade: dados.prioridade,
-              categoria: dados.categoria,
               empresaNome: dados.empresaNome ?? null,
               solicitanteNome: dados.solicitanteNome ?? null,
+              ...(etiqueta ? { etiquetas: { connect: { id: etiqueta.id } } } : {}),
             },
           });
-          await tx.servicoStatusLog.create({
-            data: { servicoId: criado.id, deStatus: null, paraStatus: criado.status },
+          await tx.servicoMovimento.create({
+            data: { servicoId: criado.id, paraColunaId: coluna.id, paraNome: coluna.nome },
           });
           return criado;
         });
@@ -343,7 +373,8 @@ async function executarFerramenta(nome: string, argsJson: string): Promise<strin
           ok: true,
           id: servico.id,
           titulo: servico.titulo,
-          status: servico.status,
+          lista: coluna.nome,
+          etiqueta: etiqueta?.nome ?? null,
           valorOrcamento: servico.valorOrcamento ? Number(servico.valorOrcamento) : null,
         });
       }
@@ -352,15 +383,15 @@ async function executarFerramenta(nome: string, argsJson: string): Promise<strin
         const { servicoId } = excluirServicoArgs.parse(args);
         const servico = await prisma.servico.findUnique({
           where: { id: servicoId },
-          select: { status: true, titulo: true },
+          select: { titulo: true, coluna: { select: { nome: true, papel: true } } },
         });
         if (!servico) return JSON.stringify({ ok: false, erro: 'serviço não encontrado' });
-        // Mesma regra do painel: preserva o histórico dos serviços que estão
-        // no meio do fluxo (aprovado/em_andamento).
-        if (!podeExcluirServico(servico.status)) {
+        // Mesma regra do painel: preserva o histórico dos cartões que estão no
+        // meio do fluxo.
+        if (!podeExcluirCartao(servico.coluna.papel)) {
           return JSON.stringify({
             ok: false,
-            erro: `serviço "${servico.titulo}" está com status "${servico.status}" e não pode ser excluído — só triagem, cotação ou encerrados (feito/rejeitado). Mude o status antes.`,
+            erro: `serviço "${servico.titulo}" está na lista "${servico.coluna.nome}" e não pode ser excluído — só cartão em lista de entrada ou encerrada. Mova o cartão antes.`,
           });
         }
         await prisma.servico.delete({ where: { id: servicoId } });
@@ -368,36 +399,39 @@ async function executarFerramenta(nome: string, argsJson: string): Promise<strin
       }
 
       case 'mover_servico': {
-        const { servicoId, paraStatus } = moverServicoArgs.parse(args);
-        const servico = await prisma.servico.findUnique({
-          where: { id: servicoId },
-          select: { status: true, titulo: true },
-        });
-        if (!servico) return JSON.stringify({ ok: false, erro: 'serviço não encontrado' });
-        if (servico.status === paraStatus) {
-          return JSON.stringify({ ok: true, titulo: servico.titulo, status: paraStatus });
-        }
-
-        try {
-          validarTransicao(servico.status, paraStatus);
-        } catch (error) {
-          if (!(error instanceof TransicaoInvalidaError)) throw error;
+        const { servicoId, paraLista } = moverServicoArgs.parse(args);
+        const destino = acharPorNome(catalogo.colunas, paraLista);
+        if (!destino) {
           return JSON.stringify({
             ok: false,
-            erro: `"${servico.titulo}" está em "${STATUS_LABEL[servico.status]}" e não pode ir direto para "${STATUS_LABEL[paraStatus]}".`,
-            destinosPossiveis: transicoesValidas(servico.status),
+            erro: `não existe lista chamada "${paraLista}"`,
+            listasDisponiveis: catalogo.colunas.map((c) => c.nome),
           });
         }
+        const servico = await prisma.servico.findUnique({
+          where: { id: servicoId },
+          select: { colunaId: true, titulo: true, coluna: { select: { nome: true } } },
+        });
+        if (!servico) return JSON.stringify({ ok: false, erro: 'serviço não encontrado' });
+        if (servico.colunaId === destino.id) {
+          return JSON.stringify({ ok: true, titulo: servico.titulo, lista: destino.nome });
+        }
 
-        // Mesma sequência do painel (ver aplicarTransicao em actions/servicos.ts):
-        // muda o status, registra no histórico e encerra lembretes de inatividade.
+        // Mesma sequência do painel (ver aplicarMovimento em actions/servicos.ts):
+        // muda a lista, registra no histórico e encerra lembretes de inatividade.
         await prisma.$transaction(async (tx) => {
           await tx.servico.update({
             where: { id: servicoId },
-            data: { status: paraStatus, statusChangedAt: new Date() },
+            data: { colunaId: destino.id, movidoEm: new Date() },
           });
-          await tx.servicoStatusLog.create({
-            data: { servicoId, deStatus: servico.status, paraStatus },
+          await tx.servicoMovimento.create({
+            data: {
+              servicoId,
+              deColunaId: servico.colunaId,
+              deNome: servico.coluna.nome,
+              paraColunaId: destino.id,
+              paraNome: destino.nome,
+            },
           });
           await tx.lembrete.updateMany({
             where: { servicoId, resolvido: false },
@@ -407,8 +441,8 @@ async function executarFerramenta(nome: string, argsJson: string): Promise<strin
         return JSON.stringify({
           ok: true,
           titulo: servico.titulo,
-          de: servico.status,
-          para: paraStatus,
+          de: servico.coluna.nome,
+          para: destino.nome,
         });
       }
 
@@ -521,6 +555,21 @@ export async function conversarComAssistente(
   }
 
   const contexto = await montarContextoSistema().catch(() => null);
+  // Listas e etiquetas são dados do usuário: entram no prompt e nos enums das
+  // ferramentas a cada conversa.
+  const catalogo: CatalogoQuadro = {
+    colunas: await prisma.colunaQuadro.findMany({
+      orderBy: [{ ordem: 'asc' }, { createdAt: 'asc' }],
+      select: { id: true, nome: true, papel: true },
+    }),
+    etiquetas: await prisma.etiqueta.findMany({
+      orderBy: [{ ordem: 'asc' }, { createdAt: 'asc' }],
+      select: { id: true, nome: true },
+    }),
+  };
+  if (catalogo.colunas.length === 0) {
+    return { erro: 'O quadro está sem listas. Crie ao menos uma antes de usar o assistente.' };
+  }
   const agora = new Intl.DateTimeFormat('pt-BR', {
     dateStyle: 'full',
     timeStyle: 'short',
@@ -529,6 +578,14 @@ export async function conversarComAssistente(
 
   const system = [
     SYSTEM_PROMPT,
+    `Listas do quadro, na ordem: ${catalogo.colunas
+      .map((c) => `"${c.nome}" (${c.papel})`)
+      .join(', ')}.`,
+    `Etiquetas disponíveis: ${
+      catalogo.etiquetas.length > 0
+        ? catalogo.etiquetas.map((e) => `"${e.nome}"`).join(', ')
+        : '(nenhuma)'
+    }.`,
     `Agora é ${agora} (horário de Brasília).`,
     contexto ? `Situação atual do sistema:\n\n${contexto}` : null,
   ]
@@ -547,7 +604,7 @@ export async function conversarComAssistente(
       body: JSON.stringify({
         model: env.OPENAI_MODEL,
         messages: mensagens,
-        tools: TOOL_DEFS,
+        tools: montarToolDefs(catalogo),
       }),
       signal: AbortSignal.timeout(30_000),
     });
@@ -574,7 +631,11 @@ export async function conversarComAssistente(
       tool_calls: toolCalls,
     });
     for (const call of toolCalls) {
-      const resultado = await executarFerramenta(call.function.name, call.function.arguments);
+      const resultado = await executarFerramenta(
+        call.function.name,
+        call.function.arguments,
+        catalogo,
+      );
       mensagens.push({ role: 'tool', tool_call_id: call.id, content: resultado });
     }
   }

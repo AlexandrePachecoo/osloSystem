@@ -10,7 +10,7 @@ import {
   createSessionToken,
   type Papel,
 } from '@/lib/session';
-import type { ActionState } from '@/actions/servicos';
+import type { ActionState } from '@/lib/action-state';
 
 function senhaConfere(senha: string, esperada: string | undefined): boolean {
   if (!esperada) return false;

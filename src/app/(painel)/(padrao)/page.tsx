@@ -1,10 +1,10 @@
 import Link from 'next/link';
 import { prisma } from '@/lib/prisma';
 import { env } from '@/lib/env';
-import { STATUS_LABEL, STATUS_ORDEM, formatarData } from '@/lib/format';
+import { formatarData } from '@/lib/format';
 import { AssistenteChat } from '@/components/assistente-chat';
 import { adiarLembrete, resolverLembrete } from '@/actions/lembretes';
-import type { ServicoStatus } from '@/generated/prisma/enums';
+import { corSolida } from '@/lib/cores';
 
 export const dynamic = 'force-dynamic';
 // O assistente pode encadear várias chamadas à OpenAI numa mensagem.
@@ -14,8 +14,12 @@ export const maxDuration = 60;
 // para "Recursos" e o contexto da IA para "Comunicação & IA", liberando o
 // espaço vertical que o PDF pedia.
 export default async function DashboardPage() {
-  const [porStatus, lembretes, estoqueAbaixoMinimo] = await Promise.all([
-    prisma.servico.groupBy({ by: ['status'], _count: { _all: true } }),
+  const [colunas, lembretes, estoqueAbaixoMinimo] = await Promise.all([
+    // Um KPI por lista do quadro, na ordem em que elas aparecem lá.
+    prisma.colunaQuadro.findMany({
+      orderBy: [{ ordem: 'asc' }, { createdAt: 'asc' }],
+      select: { id: true, nome: true, cor: true, _count: { select: { servicos: true } } },
+    }),
     prisma.lembrete.findMany({
       // Adiados (adiadoAte no futuro) e agendados para o futuro (agendadoPara)
       // somem até a data chegar.
@@ -37,10 +41,6 @@ export default async function DashboardPage() {
       .then((itens) => itens.filter((i) => i.quantidade < i.quantidadeMinima).length),
   ]);
 
-  const contagem = new Map<ServicoStatus, number>(
-    porStatus.map((g) => [g.status, g._count._all]),
-  );
-
   return (
     <div className="space-y-8">
       <h1 className="text-2xl font-semibold">Painel</h1>
@@ -58,14 +58,17 @@ export default async function DashboardPage() {
       )}
 
       <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        {STATUS_ORDEM.map((status) => (
+        {colunas.map((coluna) => (
           <Link
-            key={status}
-            href={`/servicos?status=${status}`}
+            key={coluna.id}
+            href={`/servicos?coluna=${coluna.id}`}
             className="rounded-lg border border-slate-200 bg-white p-4 hover:border-slate-300"
           >
-            <div className="text-2xl font-semibold">{contagem.get(status) ?? 0}</div>
-            <div className="mt-1 text-sm text-slate-500">{STATUS_LABEL[status]}</div>
+            <div className="text-2xl font-semibold">{coluna._count.servicos}</div>
+            <div className="mt-1 flex items-center gap-1.5 text-sm text-slate-500">
+              <span className={`h-2 w-2 shrink-0 rounded-full ${corSolida(coluna.cor)}`} />
+              <span className="truncate">{coluna.nome}</span>
+            </div>
           </Link>
         ))}
       </section>
