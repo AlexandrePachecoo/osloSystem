@@ -104,7 +104,7 @@ export default async function RelatorioDetalhePage({
         </section>
       )}
 
-      <section className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+      <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {STATUS_ORDEM.map((status) => (
           <div key={status} className="rounded-lg border border-slate-200 bg-white p-4">
             <div className="text-2xl font-semibold">{dados.porStatus[status] ?? 0}</div>

@@ -5,25 +5,40 @@ import { usePathname } from 'next/navigation';
 import { logout } from '@/actions/auth';
 import type { Papel } from '@/lib/session';
 
-const LINKS_ADMIN = [
+type ItemNav = {
+  href: string;
+  label: string;
+  // Outras rotas que também acendem este item — módulos agrupam várias telas
+  // (ex.: "Recursos" cobre estoque, equipe e fornecedores).
+  cobre?: readonly string[];
+};
+
+// Seis módulos, em vez das dez abas antigas: menos esforço para achar as coisas
+// e mais espaço vertical no painel.
+const LINKS_ADMIN: readonly ItemNav[] = [
   { href: '/', label: 'Painel' },
-  { href: '/servicos', label: 'Serviços' },
-  { href: '/lembretes', label: 'Lembretes' },
+  { href: '/quadro', label: 'Quadro de Atividades', cobre: ['/servicos'] },
+  { href: '/comunicacao', label: 'Comunicação & IA', cobre: ['/whatsapp'] },
+  { href: '/lembretes', label: 'Lembretes & Agenda' },
   { href: '/relatorios', label: 'Relatórios' },
-  { href: '/estoque', label: 'Estoque' },
-  { href: '/funcionarios', label: 'Funcionários' },
-  { href: '/empresas', label: 'Empresas' },
-  { href: '/whatsapp', label: 'WhatsApp' },
+  {
+    href: '/recursos',
+    label: 'Recursos',
+    cobre: ['/estoque', '/funcionarios', '/empresas'],
+  },
 ];
 
 // Funcionário (portaria) só vê a própria aba.
-const LINKS_FUNCIONARIO = [{ href: '/portaria', label: 'Relatório da portaria' }];
+const LINKS_FUNCIONARIO: readonly ItemNav[] = [
+  { href: '/portaria', label: 'Relatório da portaria' },
+];
 
 // A raiz ('/') só casa exata; as demais abas também cobrem as subrotas
-// (ex.: /servicos/123/editar continua marcando "Serviços").
-function ehAtivo(pathname: string, href: string) {
-  if (href === '/') return pathname === '/';
-  return pathname === href || pathname.startsWith(`${href}/`);
+// (ex.: /servicos/123/editar continua marcando "Quadro de Atividades").
+function ehAtivo(pathname: string, link: ItemNav) {
+  const casa = (href: string) =>
+    href === '/' ? pathname === '/' : pathname === href || pathname.startsWith(`${href}/`);
+  return casa(link.href) || (link.cobre?.some(casa) ?? false);
 }
 
 export function Nav({ papel }: { papel: Papel }) {
@@ -38,9 +53,9 @@ export function Nav({ papel }: { papel: Papel }) {
           <Link href={home} className="text-lg font-semibold tracking-tight">
             Oslo<span className="text-slate-400">/condomínio</span>
           </Link>
-          <nav className="flex gap-4 text-sm">
+          <nav className="flex flex-wrap gap-4 text-sm">
             {links.map((l) => {
-              const ativo = ehAtivo(pathname, l.href);
+              const ativo = ehAtivo(pathname, l);
               return (
                 <Link
                   key={l.href}

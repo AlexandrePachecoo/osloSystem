@@ -2,8 +2,8 @@
 
 import { useActionState } from 'react';
 import { criarServico, atualizarServico, type ActionState } from '@/actions/servicos';
-import { PRIORIDADE_LABEL } from '@/lib/format';
-import { Prioridade } from '@/generated/prisma/enums';
+import { CATEGORIA_LABEL, CATEGORIA_ORDEM, PRIORIDADE_LABEL } from '@/lib/format';
+import { Prioridade, type CategoriaServico } from '@/generated/prisma/enums';
 
 export type ServicoFormDefaults = {
   id?: string;
@@ -11,8 +11,11 @@ export type ServicoFormDefaults = {
   descricao?: string;
   valorOrcamento?: string;
   prioridade?: Prioridade;
+  categoria?: CategoriaServico;
   empresaId?: string;
   empresaNome?: string;
+  responsavelId?: string;
+  solicitanteNome?: string;
   lembreteDias?: string;
 };
 
@@ -20,10 +23,12 @@ export function ServicoForm({
   modo,
   defaults = {},
   empresas,
+  funcionarios,
 }: {
   modo: 'criar' | 'editar';
   defaults?: ServicoFormDefaults;
   empresas: { id: string; nome: string }[];
+  funcionarios: { id: string; nome: string; funcao: string }[];
 }) {
   const action = modo === 'criar' ? criarServico : atualizarServico;
   const [state, formAction, pending] = useActionState<ActionState, FormData>(action, {
@@ -54,6 +59,36 @@ export function ServicoForm({
           className={inputCls}
         />
       </label>
+
+      <div className="grid grid-cols-2 gap-4">
+        <label className="block text-sm">
+          <span className="mb-1 block font-medium text-slate-700">Categoria</span>
+          <select
+            name="categoria"
+            defaultValue={defaults.categoria ?? 'outros'}
+            className={inputCls}
+          >
+            {CATEGORIA_ORDEM.map((c) => (
+              <option key={c} value={c}>
+                {CATEGORIA_LABEL[c]}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="block text-sm">
+          <span className="mb-1 block font-medium text-slate-700">Solicitante</span>
+          <input
+            name="solicitanteNome"
+            placeholder="Ex.: Maria (302)"
+            defaultValue={defaults.solicitanteNome}
+            className={inputCls}
+          />
+          <span className="mt-1 block text-xs text-slate-400">
+            Morador que abriu o chamado. Preenchido sozinho quando vem do WhatsApp.
+          </span>
+        </label>
+      </div>
 
       <div className="grid grid-cols-2 gap-4">
         <label className="block text-sm">
@@ -112,6 +147,26 @@ export function ServicoForm({
       </div>
 
       <label className="block text-sm">
+        <span className="mb-1 block font-medium text-slate-700">Responsável</span>
+        <select
+          name="responsavelId"
+          defaultValue={defaults.responsavelId ?? ''}
+          className={inputCls}
+        >
+          <option value="">— ninguém designado —</option>
+          {funcionarios.map((f) => (
+            <option key={f.id} value={f.id}>
+              {f.nome} ({f.funcao})
+            </option>
+          ))}
+        </select>
+        <span className="mt-1 block text-xs text-slate-400">
+          Quem cuida internamente (zelador, portaria…). Empresas terceirizadas vão no campo
+          de empresa acima.
+        </span>
+      </label>
+
+      <label className="block text-sm">
         <span className="mb-1 block font-medium text-slate-700">
           Avisar novamente após (dias)
         </span>
@@ -138,7 +193,7 @@ export function ServicoForm({
         disabled={pending}
         className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-700 disabled:opacity-50"
       >
-        {pending ? 'Salvando…' : modo === 'criar' ? 'Criar serviço' : 'Salvar alterações'}
+        {pending ? 'Salvando…' : modo === 'criar' ? 'Criar atividade' : 'Salvar alterações'}
       </button>
     </form>
   );

@@ -1,8 +1,9 @@
 import { z } from 'zod';
-import { Prioridade, ServicoStatus } from '@/generated/prisma/enums';
+import { CategoriaServico, Prioridade, ServicoStatus } from '@/generated/prisma/enums';
 
 export const prioridadeSchema = z.enum(Prioridade);
 export const servicoStatusSchema = z.enum(ServicoStatus);
+export const categoriaServicoSchema = z.enum(CategoriaServico);
 
 export const servicoCreateSchema = z.object({
   titulo: z.string().trim().min(1, 'Título é obrigatório').max(200),
@@ -19,8 +20,23 @@ export const servicoCreateSchema = z.object({
     .nullable()
     .default(null),
   prioridade: prioridadeSchema.default('media'),
+  categoria: categoriaServicoSchema.default('outros'),
   empresaId: z
     .string()
+    .transform((v) => (v === '' ? null : v))
+    .nullable()
+    .default(null),
+  // Responsável interno (funcionário). Vazio = ninguém designado.
+  responsavelId: z
+    .string()
+    .transform((v) => (v === '' ? null : v))
+    .nullable()
+    .default(null),
+  // Morador que abriu o chamado — texto livre (ex.: "Maria (302)").
+  solicitanteNome: z
+    .string()
+    .trim()
+    .max(200)
     .transform((v) => (v === '' ? null : v))
     .nullable()
     .default(null),
@@ -49,6 +65,24 @@ export const servicoUpdateSchema = servicoCreateSchema.extend({
 export const mudarStatusSchema = z.object({
   id: z.cuid(),
   paraStatus: servicoStatusSchema,
+});
+
+// Drop de um card no quadro: o card muda de coluna e a coluna destino é
+// reordenada. `ordemIds` é a lista completa de ids da coluna destino na ordem
+// final desejada (já incluindo o card movido) — reescrever a coluna inteira é
+// mais simples e não sofre drift de índices.
+const ordemIdsSchema = z.array(z.cuid()).max(500, 'Coluna com cards demais para reordenar');
+
+export const moverCardSchema = z.object({
+  id: z.cuid(),
+  paraStatus: servicoStatusSchema,
+  ordemIds: ordemIdsSchema,
+});
+
+// Reordenação dentro da mesma coluna — sem mudança de status.
+export const reordenarColunaSchema = z.object({
+  status: servicoStatusSchema,
+  ordemIds: ordemIdsSchema,
 });
 
 export type ServicoCreateInput = z.infer<typeof servicoCreateSchema>;
