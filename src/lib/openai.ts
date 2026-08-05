@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { env } from '@/lib/env';
-import { Prioridade } from '@/generated/prisma/enums';
+import { CategoriaServico, Prioridade } from '@/generated/prisma/enums';
 
 // Classificação de prioridade + rascunho de resposta via OpenAI.
 // Retorna null em QUALQUER falha (sem API key, timeout, resposta inválida):
@@ -10,11 +10,20 @@ import { Prioridade } from '@/generated/prisma/enums';
 export type ClassificacaoIA = {
   prioridade: Prioridade;
   rascunho: string;
+  // "chamado" = exige ação da administração e vira card na Triagem do quadro;
+  // "duvida" = só resposta, nenhum card criado.
+  acao: 'chamado' | 'duvida';
+  categoria: CategoriaServico;
+  // Título curto para o card, quando acao = "chamado".
+  titulo: string;
 };
 
 const respostaSchema = z.object({
   prioridade: z.enum(Prioridade),
   rascunho: z.string().min(1),
+  acao: z.enum(['chamado', 'duvida']),
+  categoria: z.enum(CategoriaServico),
+  titulo: z.string(),
 });
 
 const SYSTEM_PROMPT = `Você é o assistente da administração de um condomínio residencial pequeno no Brasil. Você recebe mensagens do grupo de WhatsApp dos moradores e deve:
@@ -26,6 +35,16 @@ const SYSTEM_PROMPT = `Você é o assistente da administração de um condomíni
    - "baixa": dúvidas, avisos, agradecimentos ou conversa geral
 
 2. Escrever um rascunho de resposta em português do Brasil, com tom cordial e objetivo: educado e direto, sem formalidade excessiva. 1 a 3 frases. Cumprimente a pessoa pelo nome quando fizer sentido. Não invente prazos ou compromissos específicos que a administração talvez não cumpra — prefira "vamos verificar" a "resolveremos hoje às 15h". Não assine a mensagem.
+
+3. Decidir se a mensagem exige ação da administração ("acao"):
+   - "chamado": há algo a fazer/consertar/providenciar — um problema relatado, um pedido de serviço, uma solicitação que gera trabalho. Vira um card na coluna Triagem do quadro de atividades.
+   - "duvida": a mensagem só pede informação, avisa algo sem exigir providência, agradece ou é conversa geral. NÃO gera card.
+   Em caso de dúvida entre os dois, use "duvida" — o síndico pode criar o card à mão, e é pior encher o quadro de cards que não são trabalho.
+   Se a "Situação atual do condomínio" mostrar que o problema JÁ tem serviço em aberto, use "duvida" (o card já existe) e diga no rascunho que a questão está sendo tratada.
+
+4. Escolher a "categoria" do assunto: "urgencia" (risco imediato), "manutencao" (consertos, obras, equipamentos), "limpeza" (higiene, lixo, jardinagem), "documentacao" (boletos, atas, contratos, regras) ou "outros".
+
+5. Preencher "titulo": um título curto (até 60 caracteres), no estilo de tarefa, para o card — ex.: "Lâmpada queimada na garagem". Quando "acao" for "duvida", devolva string vazia.
 
 Quando houver "Situação atual do condomínio" abaixo, use essas informações no rascunho: se a mensagem falar de um problema que já tem serviço em andamento, diga que a questão já está sendo tratada; se houver aviso registrado que responda à dúvida (ex.: evento agendado), responda com base nele. Não mencione informações internas irrelevantes para a mensagem.
 
@@ -137,8 +156,14 @@ export async function classificarMensagem(
                   enum: ['baixa', 'media', 'alta', 'urgente'],
                 },
                 rascunho: { type: 'string' },
+                acao: { type: 'string', enum: ['chamado', 'duvida'] },
+                categoria: {
+                  type: 'string',
+                  enum: ['urgencia', 'manutencao', 'limpeza', 'documentacao', 'outros'],
+                },
+                titulo: { type: 'string' },
               },
-              required: ['prioridade', 'rascunho'],
+              required: ['prioridade', 'rascunho', 'acao', 'categoria', 'titulo'],
               additionalProperties: false,
             },
           },

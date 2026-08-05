@@ -42,7 +42,7 @@ export async function simularMensagemRecebida(
     texto: parsed.data.texto,
     externalId: parsed.data.externalId,
   });
-  revalidatePath('/whatsapp');
+  revalidatePath('/comunicacao');
   return { error: null };
 }
 
@@ -71,7 +71,7 @@ export async function atualizarRascunho(
   }
 
   await prisma.mensagemWhatsApp.update({ where: { id }, data });
-  revalidatePath('/whatsapp');
+  revalidatePath('/comunicacao');
   return { error: null };
 }
 
@@ -136,7 +136,7 @@ async function mudarStatusRascunho(
     where: { id: mensagem.id },
     data: { rascunhoStatus: para },
   });
-  revalidatePath('/whatsapp');
+  revalidatePath('/comunicacao');
   return { error: null };
 }
 

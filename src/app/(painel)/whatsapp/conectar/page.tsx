@@ -47,7 +47,8 @@ export default function ConectarWhatsAppPage() {
         </p>
       )}
 
-      <Link href="/whatsapp" className="inline-block text-sm text-blue-600 hover:underline">
+      {/* A fila vive no módulo "Comunicação & IA"; /whatsapp só redireciona para lá. */}
+      <Link href="/comunicacao" className="inline-block text-sm text-blue-600 hover:underline">
         ← Voltar para a fila
       </Link>
     </div>

@@ -15,14 +15,15 @@ Sistema web de administração de condomínio (usuário único/admin). Next.js A
 ```
 prisma/               schema + migrations versionadas
 src/
-  app/(painel)/       páginas autenticadas (dashboard, serviços, lembretes)
+  app/(painel)/       páginas autenticadas — 6 módulos (ver "Fase 10")
   app/login/          login do admin
   app/api/cron/       rotas de cron (Bearer CRON_SECRET)
+  app/api/anexos/     download de anexo por URL assinada (sessão de admin)
   actions/            Server Actions (Zod → domínio → Prisma)
   domain/             regras puras (máquina de estados de Servico)
   schemas/            schemas Zod de entrada
-  lib/                prisma singleton, env validada, sessão, cron-auth
-  components/         UI compartilhada
+  lib/                prisma singleton, env validada, sessão, cron-auth, storage
+  components/         UI compartilhada (inclui o quadro Kanban)
   proxy.ts            proteção de rotas (cookie de sessão HMAC)
 ```
 
@@ -191,6 +192,80 @@ oficial na Meta: *Onboarding WhatsApp Business app users*.
 - **PDF** (`GET /api/portaria/relatorio/pdf[?id=...]`): baixa o relatório atual
   ou um já enviado, gerado com `pdf-lib` (JS puro, funciona em serverless).
 
+## Fase 10 — implementada (novo layout + Kanban)
+
+### Navegação em 6 módulos
+
+As 8 abas do topo viraram 6 módulos, agrupando telas correlatas:
+
+| Módulo | Rota | O que reúne |
+| --- | --- | --- |
+| Painel | `/` | KPIs por coluna do quadro, assistente de IA, lembretes ativos |
+| Quadro de Atividades | `/quadro` | o Kanban (visão principal); tabela filtrável em `/servicos` |
+| Comunicação & IA | `/comunicacao` | fila do WhatsApp + avisos que alimentam a IA (`NotaContexto`) |
+| Lembretes & Agenda | `/lembretes` | lembretes manuais, adiados e agendados |
+| Relatórios | `/relatorios` | semanais + relatórios da portaria |
+| Recursos | `/recursos` | hub de Estoque, Equipe e Fornecedores + estoque rápido |
+
+As rotas antigas seguem funcionando (`/estoque`, `/funcionarios`, `/empresas` acendem
+"Recursos"); `/whatsapp` redireciona (308) para `/comunicacao`.
+
+A página de **Coexistence** continua em **`/whatsapp/conectar`** — o redirect casa só o
+caminho exato `/whatsapp`, então a sub-rota não é afetada. Ela é alcançada pelo link
+"Conectar número (Coexistence)" dentro de Comunicação & IA, e o menu acende esse módulo
+quando você está nela.
+
+### Quadro Kanban
+
+- **Coluna nova `triagem`** antes de "Em cotação" (o valor `orcamento` do enum é exibido
+  como *Em cotação*, e `feito` como *Concluído*). Ordem das colunas:
+  Triagem → Em cotação → Aprovado → Em andamento → Concluído (+ Rejeitado).
+- **Arrastar e soltar** com `@dnd-kit`: funciona com mouse, **toque** e **teclado**
+  (Tab até o card, Espaço, setas, Espaço). Movimento aparece na hora (estado otimista) e
+  reverte com mensagem se o servidor recusar. Coluna que a máquina de estados não aceita
+  fica esmaecida e não recebe o drop.
+- **Ordem dentro da coluna** persiste (`Servico.ordem`): reordenar não muda status nem
+  gera log; mudar de coluna passa por `aplicarTransicao` (valida, grava
+  `ServicoStatusLog`, encerra lembretes de inatividade) — igual ao `<select>` de status,
+  que continua disponível no card como caminho alternativo.
+- **Voltas liberadas** na máquina de estados (`aprovado → orcamento`,
+  `em_andamento → aprovado`, `feito → em_andamento`, `rejeitado → triagem`): num quadro
+  arrastável um drop errado precisa ser reversível. Toda transição — inclusive as de
+  volta — continua no histórico.
+- **Cards** trazem tag de categoria colorida (🚨 Urgência, 🔧 Manutenção, 🧹 Limpeza,
+  📄 Documentação, 📌 Outros), prioridade, valor, responsável interno (`Funcionario`) ou
+  empresa terceirizada, solicitante (morador) e contadores 📎 anexos / 💬 notas.
+- **Card expandido** é a página `/servicos/[id]`: orçamentos, **anexos**, **notas** e
+  histórico de status.
+
+### Anexos e notas do card
+
+- **Anexos** (`AnexoServico`): imagem ou PDF, até 10 MB, em bucket **privado** do Supabase
+  Storage. `src/lib/storage.ts` fala com a REST do Storage por `fetch` puro (sem
+  `@supabase/supabase-js`), e o binário nunca é servido direto: `GET /api/anexos/[id]`
+  exige sessão de admin e redireciona para uma URL assinada de 60s.
+  **Sem as envs do Supabase o upload aparece desativado e o resto do sistema funciona** —
+  mesma tolerância de `OPENAI_API_KEY`.
+- **Notas** (`NotaServico`): anotações livres do andamento, dentro do card.
+
+### Automação (nada é enviado ao morador)
+
+- **Chamado do WhatsApp vira card na Triagem**: a classificação da IA passou a devolver
+  também `acao` (`chamado` | `duvida`), `categoria` e `titulo`. Quando é **chamado**, o
+  pipeline (`src/lib/whatsapp/pipeline.ts`) cria o `Servico` em `triagem` (com categoria,
+  prioridade, solicitante e vínculo 1:1 com a mensagem), grava o log inicial e cria um
+  **`Lembrete` para o síndico** — o gatilho *Notifica Síndico* da coluna. Uma **dúvida**
+  não gera card. Reentrega do webhook não duplica (dedupe por `externalId` +
+  `Servico.mensagemId` único), e falha da IA não cria nada: a mensagem entra crua na fila.
+- **Nenhum aviso automático ao morador.** Os gatilhos "Aviso ao Morador" e "Pesquisa de
+  Satisfação" da proposta original **não** foram implementados: mover um card não dispara
+  mensagem nenhuma. A fila do WhatsApp segue como sempre — aprovar e enviar são manuais.
+  Por isso só a coluna Triagem exibe rótulo de gatilho no quadro: é a única com automação
+  de verdade.
+- **Assistente** ganhou a ferramenta `mover_servico` (move card de coluna validando a
+  transição) e passou a preencher/ler categoria, responsável e solicitante. O contexto da
+  IA (`src/lib/contexto-ia.ts`) inclui esses campos e os cards em triagem.
+
 ## Rodando local
 
 1. Dependências: `npm install` (o `postinstall` gera o Prisma Client).
@@ -223,12 +298,23 @@ oficial na Meta: *Onboarding WhatsApp Business app users*.
 3. Na Vercel, configure as envs do `.env.example` (exceto as da Fase 4, por enquanto).
    Com `CRON_SECRET` definida, o Vercel Cron envia `Authorization: Bearer $CRON_SECRET` automaticamente.
 4. Os crons estão declarados em `vercel.json` (lembretes: `0 11 * * *` UTC = 08h BRT).
-5. Deploy. O `postinstall` roda `prisma generate` no build.
+5. **Anexos dos cards (opcional):** no Supabase, *Storage* → *New bucket* com o nome de
+   `SUPABASE_STORAGE_BUCKET` (default `anexos`) e **Public bucket desmarcado**. Configure
+   `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` na Vercel. Sem isso o upload fica
+   desativado e o resto do sistema funciona igual.
+6. Deploy. O `postinstall` roda `prisma generate` no build.
+
+> As migrations da Fase 10 são **duas** e a ordem importa: `..._fase10_kanban_enums`
+> (cria `triagem` e `CategoriaServico`) e depois `..._fase10_kanban` (usa os tipos). O
+> Postgres não permite usar um valor de enum na mesma transação em que ele foi criado, e o
+> Prisma envolve cada migration numa transação — por isso a separação.
 
 ## Próximos passos
 
 - Templates aprovados para responder fora da janela de 24h; suporte a mídia
-  (imagem/áudio/documento) no webhook.
+  (imagem/áudio/documento) no webhook — hoje a foto de avaria entra como anexo à mão.
 - Alternativa para o grupo de avisos (não coberto pela Cloud API).
 - Envio externo de lembretes e do relatório semanal (e-mail/WhatsApp).
-- Testes automatizados (as funções de `src/domain/` são puras e prontas para unit test).
+- Testes automatizados (as funções de `src/domain/` são puras e prontas para unit test —
+  a máquina de estados do quadro é o candidato mais óbvio).
+- Prévia (thumbnail) das imagens anexadas direto no card.

@@ -1,5 +1,5 @@
 import { prisma } from '@/lib/prisma';
-import { STATUS_LABEL, PRIORIDADE_LABEL, formatarData } from '@/lib/format';
+import { STATUS_LABEL, PRIORIDADE_LABEL, CATEGORIA_LABEL, formatarData } from '@/lib/format';
 
 // Janela de "recente" para o contexto do assistente/WhatsApp: últimos 7 dias.
 const JANELA_MS = 7 * 24 * 60 * 60 * 1000;
@@ -15,15 +15,18 @@ export async function montarContextoSistema(agora: Date = new Date()): Promise<s
 
   const [servicos, notas, ocorrencias, pendentes, estoque, mensagens] = await Promise.all([
     prisma.servico.findMany({
-      where: { status: { in: ['orcamento', 'aprovado', 'em_andamento'] } },
+      where: { status: { in: ['triagem', 'orcamento', 'aprovado', 'em_andamento'] } },
       select: {
         titulo: true,
         descricao: true,
         status: true,
         prioridade: true,
+        categoria: true,
         statusChangedAt: true,
         empresaNome: true,
         empresa: { select: { nome: true } },
+        responsavel: { select: { nome: true } },
+        solicitanteNome: true,
       },
       orderBy: { updatedAt: 'desc' },
       take: 30,
@@ -66,7 +69,10 @@ export async function montarContextoSistema(agora: Date = new Date()): Promise<s
     const empresa = s.empresa?.nome ?? s.empresaNome;
     const partes = [
       `- ${s.titulo} — ${STATUS_LABEL[s.status]}, prioridade ${PRIORIDADE_LABEL[s.prioridade]}`,
+      `categoria: ${CATEGORIA_LABEL[s.categoria]}`,
+      s.responsavel ? `responsável: ${s.responsavel.nome}` : null,
       empresa ? `empresa: ${empresa}` : null,
+      s.solicitanteNome ? `solicitado por: ${s.solicitanteNome}` : null,
       s.descricao ? `detalhes: ${s.descricao}` : null,
       `desde ${formatarData(s.statusChangedAt)}`,
     ].filter(Boolean);
@@ -96,7 +102,7 @@ export async function montarContextoSistema(agora: Date = new Date()): Promise<s
   });
 
   return [
-    'Serviços do condomínio em aberto (orçamento/aprovado/em andamento):',
+    'Serviços do condomínio em aberto (triagem/cotação/aprovado/em andamento):',
     linhasServicos.length > 0 ? linhasServicos.join('\n') : '(nenhum serviço em aberto)',
     '',
     'Avisos e informações registradas pela administração:',
