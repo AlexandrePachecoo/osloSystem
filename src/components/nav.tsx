@@ -48,12 +48,16 @@ export function Nav({ papel }: { papel: Papel }) {
 
   return (
     <header className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3">
-        <div className="flex items-center gap-6">
-          <Link href={home} className="text-lg font-semibold tracking-tight">
+      {/* Largura cheia (não os max-w-6xl das telas): o quadro Kanban ocupa a
+          janela inteira e um cabeçalho centralizado ficaria desalinhado dele. */}
+      <div className="flex items-center justify-between gap-4 px-4 py-3">
+        <div className="flex min-w-0 items-center gap-6">
+          <Link href={home} className="shrink-0 text-lg font-semibold tracking-tight">
             Oslo<span className="text-slate-400">/condomínio</span>
           </Link>
-          <nav className="flex flex-wrap gap-4 text-sm">
+          {/* Em tela estreita os módulos rolam na horizontal em vez de quebrar
+              em várias linhas — assim o cabeçalho não come metade do celular. */}
+          <nav className="flex gap-4 overflow-x-auto whitespace-nowrap text-sm">
             {links.map((l) => {
               const ativo = ehAtivo(pathname, l);
               return (
@@ -61,7 +65,7 @@ export function Nav({ papel }: { papel: Papel }) {
                   key={l.href}
                   href={l.href}
                   aria-current={ativo ? 'page' : undefined}
-                  className={`border-b-2 pb-0.5 transition-colors ${
+                  className={`shrink-0 border-b-2 pb-0.5 transition-colors ${
                     ativo
                       ? 'border-slate-900 font-medium text-slate-900'
                       : 'border-transparent text-slate-600 hover:text-slate-900'
@@ -73,7 +77,7 @@ export function Nav({ papel }: { papel: Papel }) {
             })}
           </nav>
         </div>
-        <form action={logout}>
+        <form action={logout} className="shrink-0">
           <button
             type="submit"
             className="text-sm text-slate-500 hover:text-slate-800"

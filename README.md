@@ -16,6 +16,8 @@ Sistema web de administração de condomínio (usuário único/admin). Next.js A
 prisma/               schema + migrations versionadas
 src/
   app/(painel)/       páginas autenticadas — 6 módulos (ver "Fase 10")
+  app/(painel)/(padrao)/  telas em coluna centralizada (max-w-6xl)
+  app/(painel)/quadro/    o Kanban, fora do (padrao) para ocupar a janela toda
   app/login/          login do admin
   app/api/cron/       rotas de cron (Bearer CRON_SECRET)
   app/api/anexos/     download de anexo por URL assinada (sessão de admin)
@@ -184,17 +186,44 @@ As rotas antigas seguem funcionando (`/estoque`, `/funcionarios`, `/empresas` ac
   fica esmaecida e não recebe o drop.
 - **Ordem dentro da coluna** persiste (`Servico.ordem`): reordenar não muda status nem
   gera log; mudar de coluna passa por `aplicarTransicao` (valida, grava
-  `ServicoStatusLog`, encerra lembretes de inatividade) — igual ao `<select>` de status,
-  que continua disponível no card como caminho alternativo.
+  `ServicoStatusLog`, encerra lembretes de inatividade) — igual ao `<select>` de status
+  da tabela `/servicos` e ao menu "⋯" do cartão, os caminhos alternativos ao arraste.
 - **Voltas liberadas** na máquina de estados (`aprovado → orcamento`,
   `em_andamento → aprovado`, `feito → em_andamento`, `rejeitado → triagem`): num quadro
   arrastável um drop errado precisa ser reversível. Toda transição — inclusive as de
   volta — continua no histórico.
-- **Cards** trazem tag de categoria colorida (🚨 Urgência, 🔧 Manutenção, 🧹 Limpeza,
-  📄 Documentação, 📌 Outros), prioridade, valor, responsável interno (`Funcionario`) ou
-  empresa terceirizada, solicitante (morador) e contadores 📎 anexos / 💬 notas.
+- **Cards** trazem etiquetas coloridas de categoria (🚨 Urgência, 🔧 Manutenção,
+  🧹 Limpeza, 📄 Documentação, 📌 Outros) e de prioridade, valor, contadores
+  💰 orçamentos / 📎 anexos / 💬 notas, ⏰ quando há lembrete em aberto, o tempo
+  🕐 sem mudança de status (destacado em âmbar a partir de 7 dias, exceto em cartões
+  encerrados) e um avatar com as iniciais do responsável interno (`Funcionario`) ou da
+  empresa terceirizada. Prioridade **alta/urgente** ganha faixa colorida no topo (a
+  "capa" do cartão).
 - **Card expandido** é a página `/servicos/[id]`: orçamentos, **anexos**, **notas** e
   histórico de status.
+
+#### Funções no estilo Trello
+
+O quadro é a tela de largura cheia do painel — por isso `/quadro` fica fora do grupo de
+rotas `(padrao)`, que centraliza as demais telas em `max-w-6xl`. As listas ficam lado a
+lado com rolagem horizontal do board e rolagem vertical dentro de cada lista.
+
+- **Adicionar um cartão** direto no rodapé (ou no "+" do cabeçalho) de qualquer lista:
+  digita o título, Enter cria — Shift+Enter quebra linha, Esc fecha. O cartão nasce já no
+  status daquela coluna e no fim da lista (`criarCardRapido`); o resto se preenche depois,
+  abrindo o cartão. O composer continua aberto para o próximo.
+- **Busca e filtros** no cabeçalho do quadro: texto (título, morador, responsável,
+  empresa), categoria, prioridade e "parados há 7+ dias". Filtrar é só visual — a lista
+  completa continua sendo a fonte da ordem enviada ao servidor, então um filtro ativo
+  nunca embaralha a posição dos cartões escondidos. O contador da lista vira
+  `visíveis/total`.
+- **Menu "⋯" do cartão**: abrir, editar, mover para uma coluna válida ou excluir (quando
+  a máquina de estados permite) sem sair do quadro. Abre em modal por portal — a lista
+  rola sozinha e cortaria um popover ancorado.
+- **Recolher lista**: vira uma faixa estreita com o nome na vertical e a contagem;
+  clicar expande de novo.
+- **Cabeçalho da lista** mostra a contagem e a **soma dos valores** dos cartões visíveis.
+- **Toque**: o arraste começa após segurar 200 ms, para não brigar com o gesto de rolar.
 
 ### Anexos e notas do card
 

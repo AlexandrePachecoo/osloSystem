@@ -15,6 +15,7 @@ import {
   mudarStatusSchema,
   moverCardSchema,
   reordenarColunaSchema,
+  cardRapidoSchema,
 } from '@/schemas/servico';
 import type { Prisma } from '@/generated/prisma/client';
 import type { ServicoStatus } from '@/generated/prisma/enums';
@@ -108,6 +109,46 @@ export async function criarServico(_prev: ActionState, formData: FormData): Prom
   revalidatePath('/quadro');
   revalidatePath('/servicos');
   redirect(`/servicos/${servico.id}`);
+}
+
+// "Adicionar um cartão" no rodapé de uma coluna do quadro. Cria o serviço já na
+// coluna clicada (sem passar pelo formulário completo) e devolve o id para o
+// quadro poder oferecer "abrir o cartão". Entra no FIM da coluna, como no
+// Trello: `ordem` = maior ordem da coluna + 1.
+export async function criarCardRapido(input: {
+  titulo: string;
+  status: ServicoStatus;
+}): Promise<ActionState & { id?: string }> {
+  await exigirAdmin();
+  const parsed = cardRapidoSchema.safeParse(input);
+  if (!parsed.success) {
+    return { error: parsed.error.issues[0].message };
+  }
+  const { titulo, status } = parsed.data;
+
+  try {
+    const criado = await prisma.$transaction(async (tx) => {
+      const ultimo = await tx.servico.findFirst({
+        where: { status },
+        orderBy: { ordem: 'desc' },
+        select: { ordem: true },
+      });
+      const servico = await tx.servico.create({
+        data: { titulo, status, ordem: (ultimo?.ordem ?? -1) + 1 },
+      });
+      await tx.servicoStatusLog.create({
+        data: { servicoId: servico.id, deStatus: null, paraStatus: status },
+      });
+      return servico;
+    });
+
+    revalidatePath('/quadro');
+    revalidatePath('/servicos');
+    revalidatePath('/');
+    return { error: null, id: criado.id };
+  } catch (error) {
+    return { error: primeiroErro(error) };
+  }
 }
 
 export async function atualizarServico(_prev: ActionState, formData: FormData): Promise<ActionState> {
