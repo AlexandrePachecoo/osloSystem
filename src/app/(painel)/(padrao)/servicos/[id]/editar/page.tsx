@@ -11,13 +11,24 @@ export default async function EditarServicoPage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const [servico, empresas, funcionarios] = await Promise.all([
-    prisma.servico.findUnique({ where: { id } }),
+  const [servico, empresas, funcionarios, colunas, etiquetas] = await Promise.all([
+    prisma.servico.findUnique({
+      where: { id },
+      include: { etiquetas: { select: { id: true } } },
+    }),
     prisma.empresa.findMany({ select: { id: true, nome: true }, orderBy: { nome: 'asc' } }),
     prisma.funcionario.findMany({
       where: { status: 'ativo' },
       select: { id: true, nome: true, funcao: true },
       orderBy: { nome: 'asc' },
+    }),
+    prisma.colunaQuadro.findMany({
+      select: { id: true, nome: true, cor: true },
+      orderBy: [{ ordem: 'asc' }, { createdAt: 'asc' }],
+    }),
+    prisma.etiqueta.findMany({
+      select: { id: true, nome: true, cor: true },
+      orderBy: [{ ordem: 'asc' }, { createdAt: 'asc' }],
     }),
   ]);
   if (!servico) notFound();
@@ -34,13 +45,16 @@ export default async function EditarServicoPage({
         modo="editar"
         empresas={empresas}
         funcionarios={funcionarios}
+        colunas={colunas}
+        etiquetas={etiquetas}
         defaults={{
           id: servico.id,
           titulo: servico.titulo,
           descricao: servico.descricao ?? undefined,
           valorOrcamento: servico.valorOrcamento?.toString(),
           prioridade: servico.prioridade,
-          categoria: servico.categoria,
+          colunaId: servico.colunaId,
+          etiquetaIds: servico.etiquetas.map((e) => e.id),
           empresaId: servico.empresaId ?? undefined,
           empresaNome: servico.empresaNome ?? undefined,
           responsavelId: servico.responsavelId ?? undefined,

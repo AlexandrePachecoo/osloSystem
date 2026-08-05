@@ -9,9 +9,10 @@ import type { MensagemEntrada } from '@/lib/whatsapp/provider';
 // fica pendente sem prioridade/rascunho e o admin preenche manualmente.
 //
 // Quando a IA entende que a mensagem exige ação da administração, ela também
-// vira card na coluna Triagem do quadro + lembrete para o síndico. Isso é a
-// ÚNICA automação de saída: nada é enviado ao morador automaticamente — o
-// rascunho segue na fila esperando o envio manual.
+// vira card na lista de ENTRADA do quadro (a que o usuário marcou com esse
+// papel) + lembrete para o síndico. Isso é a ÚNICA automação de saída: nada é
+// enviado ao morador automaticamente — o rascunho segue na fila esperando o
+// envio manual.
 export async function processarMensagemRecebida(entrada: MensagemEntrada) {
   // dedupe por externalId (reentrega de webhook): devolve a existente
   if (entrada.externalId) {
@@ -39,7 +40,17 @@ export async function processarMensagemRecebida(entrada: MensagemEntrada) {
     return null;
   });
 
-  const classificacao = await classificarMensagem(entrada.autor, entrada.texto, contexto);
+  // As etiquetas são criadas pelo usuário: a IA escolhe entre as que existem.
+  const etiquetas = await prisma.etiqueta
+    .findMany({ select: { id: true, nome: true }, orderBy: { ordem: 'asc' } })
+    .catch(() => []);
+
+  const classificacao = await classificarMensagem(
+    entrada.autor,
+    entrada.texto,
+    contexto,
+    etiquetas.map((e) => e.nome),
+  );
   if (!classificacao) {
     return { mensagem, duplicada: false };
   }
@@ -54,21 +65,24 @@ export async function processarMensagemRecebida(entrada: MensagemEntrada) {
 
   // Abrir o card é secundário à ingestão: se falhar, a mensagem segue na fila
   // (com rascunho) e o síndico cria o card à mão.
-  const servico = await abrirCardTriagem(mensagem.id, entrada, classificacao).catch((error) => {
-    console.error('[whatsapp] falha ao abrir card na triagem:', error);
-    return null;
-  });
+  const servico = await abrirCardEntrada(mensagem.id, entrada, classificacao, etiquetas).catch(
+    (error) => {
+      console.error('[whatsapp] falha ao abrir card na entrada do quadro:', error);
+      return null;
+    },
+  );
 
   return { mensagem: atualizada, duplicada: false, servico };
 }
 
-// Cria o card na Triagem para uma mensagem classificada como chamado, junto do
-// lembrete que avisa o síndico (o gatilho "Notifica Síndico" da coluna).
-// Devolve null quando a mensagem não é chamado.
-async function abrirCardTriagem(
+// Cria o card na lista de entrada para uma mensagem classificada como chamado,
+// junto do lembrete que avisa o síndico. Devolve null quando a mensagem não é
+// chamado — ou quando o quadro está sem nenhuma lista.
+async function abrirCardEntrada(
   mensagemId: string,
   entrada: MensagemEntrada,
   classificacao: ClassificacaoIA,
+  etiquetas: { id: string; nome: string }[],
 ) {
   if (classificacao.acao !== 'chamado') return null;
 
@@ -76,10 +90,28 @@ async function abrirCardTriagem(
   const titulo = (classificacao.titulo.trim() || entrada.texto.trim()).slice(0, 200);
   if (!titulo) return null;
 
+  // A lista de entrada é a que o usuário marcou com esse papel; se não houver
+  // (todas viraram outra coisa), cai na primeira lista do quadro.
+  const coluna =
+    (await prisma.colunaQuadro.findFirst({
+      where: { papel: 'entrada' },
+      orderBy: { ordem: 'asc' },
+      select: { id: true, nome: true },
+    })) ??
+    (await prisma.colunaQuadro.findFirst({
+      orderBy: [{ ordem: 'asc' }, { createdAt: 'asc' }],
+      select: { id: true, nome: true },
+    }));
+  if (!coluna) return null;
+
+  const etiqueta = etiquetas.find(
+    (e) => e.nome.toLowerCase() === classificacao.etiqueta.trim().toLowerCase(),
+  );
+
   return prisma.$transaction(async (tx) => {
-    // Cards novos entram no topo da Triagem.
-    const { _min } = await tx.servico.aggregate({
-      where: { status: 'triagem' },
+    // Cards novos entram no topo da lista de entrada.
+    const agregado = await tx.servico.aggregate({
+      where: { colunaId: coluna.id },
       _min: { ordem: true },
     });
 
@@ -87,21 +119,21 @@ async function abrirCardTriagem(
       data: {
         titulo,
         descricao: entrada.texto,
-        status: 'triagem',
+        colunaId: coluna.id,
         prioridade: classificacao.prioridade,
-        categoria: classificacao.categoria,
-        ordem: (_min.ordem ?? 0) - 1,
+        ordem: (agregado._min.ordem ?? 0) - 1,
         solicitanteNome: entrada.autor,
         mensagemId,
+        ...(etiqueta ? { etiquetas: { connect: { id: etiqueta.id } } } : {}),
       },
     });
-    await tx.servicoStatusLog.create({
-      data: { servicoId: criado.id, deStatus: null, paraStatus: criado.status },
+    await tx.servicoMovimento.create({
+      data: { servicoId: criado.id, paraColunaId: coluna.id, paraNome: coluna.nome },
     });
     await tx.lembrete.create({
       data: {
         servicoId: criado.id,
-        mensagem: `Novo chamado na triagem (${entrada.autor}): ${titulo}`,
+        mensagem: `Novo chamado em ${coluna.nome} (${entrada.autor}): ${titulo}`,
       },
     });
     return criado;

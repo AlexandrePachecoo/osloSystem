@@ -6,7 +6,7 @@ import { redirect } from 'next/navigation';
 import { z } from 'zod';
 import { prisma } from '@/lib/prisma';
 import { funcionarioCreateSchema, funcionarioUpdateSchema } from '@/schemas/funcionario';
-import type { ActionState } from '@/actions/servicos';
+import type { ActionState } from '@/lib/action-state';
 
 export async function criarFuncionario(
   _prev: ActionState,

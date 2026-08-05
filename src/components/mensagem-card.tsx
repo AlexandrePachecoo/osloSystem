@@ -7,7 +7,7 @@ import {
   marcarComoEnviada,
   descartarRascunho,
 } from '@/actions/mensagens';
-import type { ActionState } from '@/actions/servicos';
+import type { ActionState } from '@/lib/action-state';
 import { PRIORIDADE_LABEL } from '@/lib/format';
 import { Prioridade, type RascunhoStatus } from '@/generated/prisma/enums';
 import { PrioridadeBadge } from '@/components/badges';

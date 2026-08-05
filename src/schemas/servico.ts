@@ -1,9 +1,14 @@
 import { z } from 'zod';
-import { CategoriaServico, Prioridade, ServicoStatus } from '@/generated/prisma/enums';
+import { Prioridade } from '@/generated/prisma/enums';
 
 export const prioridadeSchema = z.enum(Prioridade);
-export const servicoStatusSchema = z.enum(ServicoStatus);
-export const categoriaServicoSchema = z.enum(CategoriaServico);
+
+// Etiquetas aplicadas ao cartão. Vêm do <form> como vários campos de mesmo
+// nome (formData.getAll), então a entrada pode ser uma string só.
+const etiquetaIdsSchema = z
+  .union([z.cuid(), z.array(z.cuid())])
+  .transform((v) => (Array.isArray(v) ? v : [v]))
+  .default([]);
 
 export const servicoCreateSchema = z.object({
   titulo: z.string().trim().min(1, 'Título é obrigatório').max(200),
@@ -20,7 +25,9 @@ export const servicoCreateSchema = z.object({
     .nullable()
     .default(null),
   prioridade: prioridadeSchema.default('media'),
-  categoria: categoriaServicoSchema.default('outros'),
+  // Coluna do quadro em que o cartão nasce.
+  colunaId: z.cuid('Escolha uma lista do quadro'),
+  etiquetaIds: etiquetaIdsSchema,
   empresaId: z
     .string()
     .transform((v) => (v === '' ? null : v))
@@ -48,7 +55,7 @@ export const servicoCreateSchema = z.object({
     .transform((v) => (v === '' ? null : v))
     .nullable()
     .default(null),
-  // Dias sem mudança de status até avisar de novo (null = default global).
+  // Dias sem movimento até avisar de novo (null = default global).
   lembreteDias: z.coerce
     .number()
     .int('Use um número inteiro de dias')
@@ -62,36 +69,38 @@ export const servicoUpdateSchema = servicoCreateSchema.extend({
   id: z.cuid(),
 });
 
-export const mudarStatusSchema = z.object({
+// Mover um cartão para outra lista sem passar pelo arraste (menu do cartão,
+// modal, assistente).
+export const moverParaColunaSchema = z.object({
   id: z.cuid(),
-  paraStatus: servicoStatusSchema,
+  paraColunaId: z.cuid(),
 });
 
-// "Adicionar um cartão" direto numa coluna do quadro (composer estilo Trello):
-// só o título, e o status é o da coluna onde o cartão nasceu. O resto
-// (categoria, prioridade, valor, responsável) se preenche depois, abrindo o
-// cartão — a graça do composer é não sair do quadro para registrar o chamado.
-export const cardRapidoSchema = z.object({
-  titulo: z.string().trim().min(1, 'Escreva um título para o cartão').max(200),
-  status: servicoStatusSchema,
-});
-
-// Drop de um card no quadro: o card muda de coluna e a coluna destino é
+// Drop de um card no quadro: o card muda de lista e a lista destino é
 // reordenada. `ordemIds` é a lista completa de ids da coluna destino na ordem
 // final desejada (já incluindo o card movido) — reescrever a coluna inteira é
 // mais simples e não sofre drift de índices.
-const ordemIdsSchema = z.array(z.cuid()).max(500, 'Coluna com cards demais para reordenar');
+const ordemIdsSchema = z.array(z.cuid()).max(500, 'Lista com cartões demais para reordenar');
 
 export const moverCardSchema = z.object({
   id: z.cuid(),
-  paraStatus: servicoStatusSchema,
+  paraColunaId: z.cuid(),
   ordemIds: ordemIdsSchema,
 });
 
-// Reordenação dentro da mesma coluna — sem mudança de status.
+// Reordenação dentro da mesma lista — sem mudança de coluna.
 export const reordenarColunaSchema = z.object({
-  status: servicoStatusSchema,
+  colunaId: z.cuid(),
   ordemIds: ordemIdsSchema,
+});
+
+// "Adicionar um cartão" direto numa lista do quadro (composer estilo Trello):
+// só o título, e a lista é a que o cartão nasceu. O resto (etiquetas,
+// prioridade, valor, responsável) se preenche depois, abrindo o cartão — a
+// graça do composer é não sair do quadro para registrar o chamado.
+export const cardRapidoSchema = z.object({
+  titulo: z.string().trim().min(1, 'Escreva um título para o cartão').max(200),
+  colunaId: z.cuid(),
 });
 
 export type ServicoCreateInput = z.infer<typeof servicoCreateSchema>;

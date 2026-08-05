@@ -1,14 +1,14 @@
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { prisma } from '@/lib/prisma';
-import { StatusBadge, PrioridadeBadge, CategoriaBadge } from '@/components/badges';
-import { StatusActions } from '@/components/status-actions';
+import { ColunaBadge, EtiquetaBadge, PrioridadeBadge } from '@/components/badges';
+import { ColunaQuickChange } from '@/components/coluna-quick-change';
 import { OrcamentosServico } from '@/components/orcamentos-servico';
 import { AnexosServico } from '@/components/anexos-servico';
 import { NotasServico } from '@/components/notas-servico';
 import { DeleteServicoButton } from '@/components/delete-servico-button';
-import { STATUS_LABEL, formatarData, formatarMoeda } from '@/lib/format';
-import { podeExcluirServico } from '@/domain/servico-status';
+import { formatarData, formatarMoeda } from '@/lib/format';
+import { podeExcluirCartao } from '@/domain/coluna';
 import { storageConfigurado } from '@/lib/storage';
 
 export const dynamic = 'force-dynamic';
@@ -21,21 +21,29 @@ export default async function ServicoDetalhePage({
   params: Promise<{ id: string }>;
 }) {
   const { id } = await params;
-  const servico = await prisma.servico.findUnique({
-    where: { id },
-    include: {
-      empresa: { select: { nome: true } },
-      responsavel: { select: { nome: true, funcao: true } },
-      statusLogs: { orderBy: { createdAt: 'desc' } },
-      lembretes: { where: { resolvido: false } },
-      orcamentos: { orderBy: [{ selecionado: 'desc' }, { valor: 'asc' }] },
-      notas: { orderBy: { createdAt: 'desc' } },
-      anexos: { orderBy: { createdAt: 'desc' } },
-    },
-  });
+  const [servico, colunas] = await Promise.all([
+    prisma.servico.findUnique({
+      where: { id },
+      include: {
+        coluna: { select: { id: true, nome: true, cor: true, papel: true } },
+        etiquetas: { select: { id: true, nome: true, cor: true }, orderBy: { ordem: 'asc' } },
+        empresa: { select: { nome: true } },
+        responsavel: { select: { nome: true, funcao: true } },
+        movimentos: { orderBy: { createdAt: 'desc' } },
+        lembretes: { where: { resolvido: false } },
+        orcamentos: { orderBy: [{ selecionado: 'desc' }, { valor: 'asc' }] },
+        notas: { orderBy: { createdAt: 'desc' } },
+        anexos: { orderBy: { createdAt: 'desc' } },
+      },
+    }),
+    prisma.colunaQuadro.findMany({
+      select: { id: true, nome: true, cor: true },
+      orderBy: [{ ordem: 'asc' }, { createdAt: 'asc' }],
+    }),
+  ]);
   if (!servico) notFound();
 
-  const podeExcluir = podeExcluirServico(servico.status);
+  const podeExcluir = podeExcluirCartao(servico.coluna.papel);
 
   return (
     <div className="space-y-6">
@@ -46,9 +54,11 @@ export default async function ServicoDetalhePage({
           </Link>
           <h1 className="mt-1 text-2xl font-semibold">{servico.titulo}</h1>
           <div className="mt-2 flex flex-wrap items-center gap-2">
-            <StatusBadge status={servico.status} />
+            <ColunaBadge coluna={servico.coluna} />
             <PrioridadeBadge prioridade={servico.prioridade} />
-            <CategoriaBadge categoria={servico.categoria} />
+            {servico.etiquetas.map((e) => (
+              <EtiquetaBadge key={e.id} etiqueta={e} />
+            ))}
           </div>
         </div>
         <div className="flex items-center gap-4">
@@ -115,16 +125,16 @@ export default async function ServicoDetalhePage({
           </div>
           <div>
             <div className="text-xs uppercase tracking-wide text-slate-400">
-              Última mudança de status
+              Último movimento
             </div>
-            <p className="mt-1">{formatarData(servico.statusChangedAt)}</p>
+            <p className="mt-1">{formatarData(servico.movidoEm)}</p>
           </div>
         </div>
       </section>
 
       <section className="space-y-3">
-        <h2 className="text-lg font-medium">Mudar status</h2>
-        <StatusActions id={servico.id} status={servico.status} />
+        <h2 className="text-lg font-medium">Mover para outra lista</h2>
+        <ColunaQuickChange id={servico.id} colunaId={servico.colunaId} colunas={colunas} />
       </section>
 
       <section className="space-y-3">
@@ -137,7 +147,7 @@ export default async function ServicoDetalhePage({
           orcamentos={servico.orcamentos.map((o) => ({
             id: o.id,
             fornecedor: o.fornecedor,
-            valor: o.valor,
+            valor: o.valor.toString(),
             observacoes: o.observacoes,
             selecionado: o.selecionado,
           }))}
@@ -175,17 +185,17 @@ export default async function ServicoDetalhePage({
       </section>
 
       <section className="space-y-3">
-        <h2 className="text-lg font-medium">Histórico de status</h2>
+        <h2 className="text-lg font-medium">Histórico de movimentos</h2>
         <ol className="space-y-2 text-sm">
-          {servico.statusLogs.map((log) => (
+          {servico.movimentos.map((movimento) => (
             <li
-              key={log.id}
+              key={movimento.id}
               className="flex items-center gap-3 rounded-md border border-slate-200 bg-white px-4 py-2"
             >
-              <span className="text-slate-500">{formatarData(log.createdAt)}</span>
+              <span className="text-slate-500">{formatarData(movimento.createdAt)}</span>
               <span>
-                {log.deStatus ? `${STATUS_LABEL[log.deStatus]} → ` : 'Criado como '}
-                <strong>{STATUS_LABEL[log.paraStatus]}</strong>
+                {movimento.deNome ? `${movimento.deNome} → ` : 'Criado em '}
+                <strong>{movimento.paraNome}</strong>
               </span>
             </li>
           ))}

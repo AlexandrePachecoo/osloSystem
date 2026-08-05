@@ -3,7 +3,7 @@
 import { useRef, useState } from 'react';
 import { useActionState } from 'react';
 import { enviarRelatorioPortaria } from '@/actions/portaria';
-import type { ActionState } from '@/actions/servicos';
+import type { ActionState } from '@/lib/action-state';
 
 // Fecha o relatório aberto e envia para a administração. O sucesso é
 // confirmado na própria página (as listas do período zeram e o relatório

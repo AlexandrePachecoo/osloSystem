@@ -4,9 +4,8 @@ import {
   semanaAtualBRT,
   type RelatorioDados,
 } from '@/domain/relatorio';
-import { STATUS_TERMINAIS } from '@/domain/servico-status';
 import { gerarResumoRelatorioIA } from '@/lib/openai';
-import type { Prioridade, ServicoStatus } from '@/generated/prisma/enums';
+import type { Prioridade } from '@/generated/prisma/enums';
 
 // Gera (ou regenera) o relatório da semana corrente. Usada pelo cron semanal
 // e pela geração sob demanda no painel. Idempotente: o período é
@@ -27,13 +26,21 @@ export async function gerarRelatorioSemanal(agora: Date = new Date()) {
     relatoriosPortaria,
     mensagens,
   ] = await Promise.all([
-    prisma.servico.groupBy({ by: ['status'], _count: { _all: true } }),
+    prisma.colunaQuadro.findMany({
+      orderBy: [{ ordem: 'asc' }, { createdAt: 'asc' }],
+      select: { nome: true, _count: { select: { servicos: true } } },
+    }),
     prisma.servico.findMany({
       where: {
         prioridade: { in: ['alta', 'urgente'] },
-        status: { notIn: [...STATUS_TERMINAIS] },
+        coluna: { papel: { not: 'encerrado' } },
       },
-      select: { id: true, titulo: true, prioridade: true, status: true },
+      select: {
+        id: true,
+        titulo: true,
+        prioridade: true,
+        coluna: { select: { nome: true } },
+      },
       orderBy: [{ prioridade: 'desc' }, { updatedAt: 'asc' }],
     }),
     prisma.lembrete.findMany({
@@ -46,7 +53,7 @@ export async function gerarRelatorioSemanal(agora: Date = new Date()) {
       orderBy: { createdAt: 'asc' },
     }),
     prisma.itemEstoque.findMany({ orderBy: { nome: 'asc' } }),
-    prisma.servicoStatusLog.findMany({
+    prisma.servicoMovimento.findMany({
       where: { createdAt: { gte: periodo.inicio, lt: periodo.fim } },
       include: { servico: { select: { titulo: true } } },
       orderBy: { createdAt: 'asc' },
@@ -75,13 +82,14 @@ export async function gerarRelatorioSemanal(agora: Date = new Date()) {
     }),
   ]);
 
-  const porStatus = Object.fromEntries(
-    grupos.map((g) => [g.status, g._count._all]),
-  ) as Record<ServicoStatus, number>;
-
   const dados: RelatorioDados = {
-    porStatus,
-    prioridadesPendentes: pendentes,
+    porColuna: grupos.map((c) => ({ nome: c.nome, total: c._count.servicos })),
+    prioridadesPendentes: pendentes.map((s) => ({
+      id: s.id,
+      titulo: s.titulo,
+      prioridade: s.prioridade,
+      coluna: s.coluna.nome,
+    })),
     lembretesAtivos: lembretes.map((l) => ({
       servicoTitulo: l.servico?.titulo ?? null,
       mensagem: l.mensagem,
@@ -99,8 +107,8 @@ export async function gerarRelatorioSemanal(agora: Date = new Date()) {
       })),
     mudancasNaSemana: logs.map((log) => ({
       servicoTitulo: log.servico.titulo,
-      de: log.deStatus,
-      para: log.paraStatus,
+      de: log.deNome,
+      para: log.paraNome,
       em: log.createdAt.toISOString(),
     })),
     portaria: {

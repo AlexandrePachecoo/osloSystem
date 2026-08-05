@@ -2,7 +2,7 @@
 
 import { useActionState, useRef } from 'react';
 import { enviarAnexo, excluirAnexo } from '@/actions/anexos';
-import type { ActionState } from '@/actions/servicos';
+import type { ActionState } from '@/lib/action-state';
 import { formatarTamanho } from '@/lib/format';
 
 export type AnexoItem = {

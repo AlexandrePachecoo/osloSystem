@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { env } from '@/lib/env';
-import { CategoriaServico, Prioridade } from '@/generated/prisma/enums';
+import { Prioridade } from '@/generated/prisma/enums';
 
 // Classificação de prioridade + rascunho de resposta via OpenAI.
 // Retorna null em QUALQUER falha (sem API key, timeout, resposta inválida):
@@ -13,7 +13,8 @@ export type ClassificacaoIA = {
   // "chamado" = exige ação da administração e vira card na Triagem do quadro;
   // "duvida" = só resposta, nenhum card criado.
   acao: 'chamado' | 'duvida';
-  categoria: CategoriaServico;
+  // Nome de uma das etiquetas que o usuário criou, ou '' quando nenhuma serve.
+  etiqueta: string;
   // Título curto para o card, quando acao = "chamado".
   titulo: string;
 };
@@ -22,7 +23,7 @@ const respostaSchema = z.object({
   prioridade: z.enum(Prioridade),
   rascunho: z.string().min(1),
   acao: z.enum(['chamado', 'duvida']),
-  categoria: z.enum(CategoriaServico),
+  etiqueta: z.string(),
   titulo: z.string(),
 });
 
@@ -42,7 +43,7 @@ const SYSTEM_PROMPT = `Você é o assistente da administração de um condomíni
    Em caso de dúvida entre os dois, use "duvida" — o síndico pode criar o card à mão, e é pior encher o quadro de cards que não são trabalho.
    Se a "Situação atual do condomínio" mostrar que o problema JÁ tem serviço em aberto, use "duvida" (o card já existe) e diga no rascunho que a questão está sendo tratada.
 
-4. Escolher a "categoria" do assunto: "urgencia" (risco imediato), "manutencao" (consertos, obras, equipamentos), "limpeza" (higiene, lixo, jardinagem), "documentacao" (boletos, atas, contratos, regras) ou "outros".
+4. Escolher a "etiqueta" do assunto entre as etiquetas do quadro listadas adiante. Use exatamente o nome de uma delas; se nenhuma servir (ou não houver etiquetas), devolva string vazia.
 
 5. Preencher "titulo": um título curto (até 60 caracteres), no estilo de tarefa, para o card — ex.: "Lâmpada queimada na garagem". Quando "acao" for "duvida", devolva string vazia.
 
@@ -119,6 +120,9 @@ export async function classificarMensagem(
   autor: string,
   texto: string,
   contexto?: string | null,
+  // Etiquetas que existem no quadro hoje. São dados do usuário, então a lista
+  // vai para o prompt (e para o enum do schema) em tempo de execução.
+  etiquetasDisponiveis: string[] = [],
 ): Promise<ClassificacaoIA | null> {
   if (!env.OPENAI_API_KEY) {
     console.warn('[openai] OPENAI_API_KEY ausente — mensagem entra na fila sem classificação');
@@ -137,9 +141,17 @@ export async function classificarMensagem(
         messages: [
           {
             role: 'system',
-            content: contexto
-              ? `${SYSTEM_PROMPT}\n\nSituação atual do condomínio:\n\n${contexto}`
-              : SYSTEM_PROMPT,
+            content: [
+              SYSTEM_PROMPT,
+              `Etiquetas disponíveis no quadro: ${
+                etiquetasDisponiveis.length > 0
+                  ? etiquetasDisponiveis.map((e) => `"${e}"`).join(', ')
+                  : '(nenhuma — devolva "" em etiqueta)'
+              }`,
+              contexto ? `Situação atual do condomínio:\n\n${contexto}` : null,
+            ]
+              .filter(Boolean)
+              .join('\n\n'),
           },
           { role: 'user', content: `Mensagem de ${autor}:\n\n${texto}` },
         ],
@@ -157,13 +169,14 @@ export async function classificarMensagem(
                 },
                 rascunho: { type: 'string' },
                 acao: { type: 'string', enum: ['chamado', 'duvida'] },
-                categoria: {
+                etiqueta: {
                   type: 'string',
-                  enum: ['urgencia', 'manutencao', 'limpeza', 'documentacao', 'outros'],
+                  // '' sempre entra: é a saída para "nenhuma etiqueta serve".
+                  enum: ['', ...etiquetasDisponiveis],
                 },
                 titulo: { type: 'string' },
               },
-              required: ['prioridade', 'rascunho', 'acao', 'categoria', 'titulo'],
+              required: ['prioridade', 'rascunho', 'acao', 'etiqueta', 'titulo'],
               additionalProperties: false,
             },
           },

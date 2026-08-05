@@ -2,7 +2,6 @@ import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { env } from '@/lib/env';
 import { isCronAuthorized } from '@/lib/cron-auth';
-import { STATUS_TERMINAIS } from '@/domain/servico-status';
 import { Prisma } from '@/generated/prisma/client';
 
 export const dynamic = 'force-dynamic';
@@ -10,8 +9,8 @@ export const dynamic = 'force-dynamic';
 const DIA_MS = 24 * 60 * 60 * 1000;
 
 // Cron diário: gera um lembrete para cada serviço parado há mais de
-// `lembreteDias` dias (por serviço; default LEMBRETE_DIAS_SEM_MUDANCA) que
-// não esteja em estado terminal. Resolver um lembrete sem mudar o status
+// `lembreteDias` dias (por serviço; default LEMBRETE_DIAS_SEM_MUDANCA) cuja
+// lista não seja de papel `encerrado`. Resolver um lembrete sem mover o cartão
 // adia o próximo aviso pelo mesmo prazo (contado do último lembrete).
 //
 // Idempotente: o índice parcial `lembrete_um_ativo_por_servico` garante no
@@ -26,14 +25,14 @@ export async function GET(request: Request) {
 
   const candidatos = await prisma.servico.findMany({
     where: {
-      status: { notIn: [...STATUS_TERMINAIS] },
+      coluna: { papel: { not: 'encerrado' } },
       lembretes: { none: { resolvido: false } },
     },
     select: {
       id: true,
       titulo: true,
-      status: true,
-      statusChangedAt: true,
+      coluna: { select: { nome: true } },
+      movidoEm: true,
       lembreteDias: true,
       lembretes: {
         orderBy: { createdAt: 'desc' },
@@ -46,7 +45,7 @@ export async function GET(request: Request) {
   const parados = candidatos.filter((servico) => {
     const dias = servico.lembreteDias ?? env.LEMBRETE_DIAS_SEM_MUDANCA;
     const limite = agora - dias * DIA_MS;
-    if (servico.statusChangedAt.getTime() >= limite) return false;
+    if (servico.movidoEm.getTime() >= limite) return false;
     // Lembrete resolvido recentemente conta como "avisado": só avisa de novo
     // depois que o prazo do serviço passar desde o último lembrete.
     const ultimoLembrete = servico.lembretes[0];
@@ -55,12 +54,12 @@ export async function GET(request: Request) {
 
   let criados = 0;
   for (const servico of parados) {
-    const diasParado = Math.floor((agora - servico.statusChangedAt.getTime()) / DIA_MS);
+    const diasParado = Math.floor((agora - servico.movidoEm.getTime()) / DIA_MS);
     try {
       await prisma.lembrete.create({
         data: {
           servicoId: servico.id,
-          mensagem: `Serviço "${servico.titulo}" está em "${servico.status}" há ${diasParado} dias sem mudança.`,
+          mensagem: `Serviço "${servico.titulo}" está em "${servico.coluna.nome}" há ${diasParado} dias sem mudança.`,
         },
       });
       criados += 1;

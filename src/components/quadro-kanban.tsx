@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useMemo, useRef, useState, useTransition } from 'react';
+import { useMemo, useState, useTransition } from 'react';
 import {
   DndContext,
   DragOverlay,
@@ -9,88 +9,62 @@ import {
   PointerSensor,
   TouchSensor,
   closestCorners,
-  useDroppable,
   useSensor,
   useSensors,
   type DragEndEvent,
   type DragStartEvent,
 } from '@dnd-kit/core';
+import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
+import { CardModal } from '@/components/card-modal';
+import { CardServicoConteudo } from '@/components/card-servico';
+import { GerenciadorEtiquetas } from '@/components/quadro-etiquetas';
+import { Coluna, ColunaRecolhida, NovaLista } from '@/components/quadro-lista';
+import { moverCardServico, reordenarColunaServicos } from '@/actions/servicos';
+import { corEtiqueta } from '@/lib/cores';
+import { PRIORIDADE_LABEL, PRIORIDADE_ORDEM } from '@/lib/format';
 import {
-  SortableContext,
-  sortableKeyboardCoordinates,
-  useSortable,
-  verticalListSortingStrategy,
-} from '@dnd-kit/sortable';
-import { CSS } from '@dnd-kit/utilities';
-import {
-  CardServicoConteudo,
   DIAS_ATENCAO,
   type CardServico,
-} from '@/components/card-servico';
-import {
-  criarCardRapido,
-  moverCardServico,
-  reordenarColunaServicos,
-} from '@/actions/servicos';
-import { podeTransicionar } from '@/domain/servico-status';
-import {
-  CATEGORIA_LABEL,
-  CATEGORIA_ORDEM,
-  PRIORIDADE_LABEL,
-  PRIORIDADE_ORDEM,
-  STATUS_LABEL,
-  STATUS_ORDEM,
-  formatarMoedaCurta,
-} from '@/lib/format';
-import type {
-  CategoriaServico,
-  Prioridade,
-  ServicoStatus,
-} from '@/generated/prisma/enums';
+  type ColunaResumo,
+  type EtiquetaResumo,
+  type OpcoesCartao,
+} from '@/components/quadro-tipos';
+import type { Prioridade } from '@/generated/prisma/enums';
 
-// Rótulo do gatilho de automação da coluna. Só a Triagem tem automação de
-// verdade (o chamado que chega do WhatsApp gera lembrete para o síndico) —
-// as outras colunas ficam sem rótulo para não prometer o que não acontece.
-const GATILHO: Partial<Record<ServicoStatus, string>> = {
-  triagem: 'Chamados do WhatsApp entram aqui',
-};
-
-// Cor da faixa no topo de cada lista — mesma paleta dos StatusBadge.
-const COLUNA_COR: Record<ServicoStatus, string> = {
-  triagem: 'bg-rose-400',
-  orcamento: 'bg-amber-400',
-  aprovado: 'bg-blue-400',
-  em_andamento: 'bg-violet-400',
-  feito: 'bg-emerald-400',
-  rejeitado: 'bg-slate-400',
-};
-
-type Colunas = Record<ServicoStatus, CardServico[]>;
+// Cartões agrupados por lista. A chave é o id da ColunaQuadro — as listas são
+// criadas pelo usuário, então não há conjunto fixo de colunas.
+type Colunas = Record<string, CardServico[]>;
 
 type Filtros = {
   texto: string;
-  categorias: CategoriaServico[];
+  etiquetas: string[];
   prioridades: Prioridade[];
   soParados: boolean;
 };
 
 const SEM_FILTRO: Filtros = {
   texto: '',
-  categorias: [],
+  etiquetas: [],
   prioridades: [],
   soParados: false,
 };
 
-function agrupar(cards: CardServico[]): Colunas {
-  const colunas = Object.fromEntries(STATUS_ORDEM.map((s) => [s, [] as CardServico[]])) as Colunas;
-  for (const card of cards) colunas[card.status].push(card);
-  return colunas;
+function agrupar(cards: CardServico[], colunas: ColunaResumo[]): Colunas {
+  const grupos = Object.fromEntries(colunas.map((c) => [c.id, [] as CardServico[]])) as Colunas;
+  for (const card of cards) {
+    // Cartão de lista apagada noutra aba: ignorado até o servidor recarregar.
+    if (grupos[card.colunaId]) grupos[card.colunaId].push(card);
+  }
+  return grupos;
 }
 
 function combina(card: CardServico, f: Filtros): boolean {
-  if (f.categorias.length > 0 && !f.categorias.includes(card.categoria)) return false;
+  if (f.etiquetas.length > 0) {
+    const ids = card.etiquetas.map((e) => e.id);
+    if (!f.etiquetas.some((id) => ids.includes(id))) return false;
+  }
   if (f.prioridades.length > 0 && !f.prioridades.includes(card.prioridade)) return false;
-  if (f.soParados && card.diasParado < DIAS_ATENCAO) return false;
+  if (f.soParados && (card.encerrado || card.diasParado < DIAS_ATENCAO)) return false;
 
   const busca = f.texto.trim().toLowerCase();
   if (!busca) return true;
@@ -102,67 +76,80 @@ function combina(card: CardServico, f: Filtros): boolean {
 function filtrosAtivos(f: Filtros): number {
   return (
     (f.texto.trim() ? 1 : 0) +
-    f.categorias.length +
+    f.etiquetas.length +
     f.prioridades.length +
     (f.soParados ? 1 : 0)
   );
 }
 
-export function QuadroKanban({ cards }: { cards: CardServico[] }) {
+export function QuadroKanban({
+  cards,
+  colunas,
+  etiquetas,
+  opcoes,
+}: {
+  cards: CardServico[];
+  colunas: ColunaResumo[];
+  etiquetas: EtiquetaResumo[];
+  opcoes: OpcoesCartao;
+}) {
   // Estado local espelha o servidor para o movimento aparecer na hora; em erro
   // volta para o que o servidor mandou (`cards` é a fonte da verdade).
-  const [colunas, setColunas] = useState<Colunas>(() => agrupar(cards));
+  const [grupos, setGrupos] = useState<Colunas>(() => agrupar(cards, colunas));
   const [arrastando, setArrastando] = useState<CardServico | null>(null);
   const [erro, setErro] = useState<string | null>(null);
   const [filtros, setFiltros] = useState<Filtros>(SEM_FILTRO);
-  const [recolhidas, setRecolhidas] = useState<ServicoStatus[]>([]);
+  const [recolhidas, setRecolhidas] = useState<string[]>([]);
+  const [cartaoAberto, setCartaoAberto] = useState<string | null>(null);
   const [, iniciarTransicao] = useTransition();
 
   // Quando o servidor manda dados novos (revalidatePath após qualquer mutação,
   // aqui ou noutra aba), o espelho local é refeito — senão o quadro congelaria
   // no primeiro render. Padrão "ajustar estado quando a prop muda" do React.
-  const assinatura = JSON.stringify(cards);
+  // A mesma assinatura serve de `versao` para o modal recarregar o cartão.
+  const assinatura = JSON.stringify([cards, colunas]);
   const [assinaturaAnterior, setAssinaturaAnterior] = useState(assinatura);
   if (assinatura !== assinaturaAnterior) {
     setAssinaturaAnterior(assinatura);
-    setColunas(agrupar(cards));
+    setGrupos(agrupar(cards, colunas));
   }
 
   const sensors = useSensors(
     // Distância mínima para não capturar cliques no título/menu do card.
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
     // No toque, o arraste só começa depois de segurar 200ms: senão o gesto de
-    // rolar a coluna viraria arraste de card.
+    // rolar a lista viraria arraste de card.
     useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 8 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
 
   const porId = useMemo(() => {
     const mapa = new Map<string, CardServico>();
-    for (const lista of Object.values(colunas)) {
+    for (const lista of Object.values(grupos)) {
       for (const card of lista) mapa.set(card.id, card);
     }
     return mapa;
-  }, [colunas]);
+  }, [grupos]);
 
-  // Só o que passa no filtro é renderizado. `colunas` continua completo — é ele
+  // Só o que passa no filtro é renderizado. `grupos` continua completo — é ele
   // que vai para o servidor na reordenação, senão um filtro ativo apagaria a
-  // posição dos cards escondidos.
-  const visiveis = useMemo(() => {
-    const resultado = Object.fromEntries(
-      STATUS_ORDEM.map((s) => [s, colunas[s].filter((c) => combina(c, filtros))]),
-    ) as Colunas;
-    return resultado;
-  }, [colunas, filtros]);
+  // posição dos cartões escondidos.
+  const visiveis = useMemo(
+    () =>
+      Object.fromEntries(
+        colunas.map((c) => [c.id, (grupos[c.id] ?? []).filter((card) => combina(card, filtros))]),
+      ) as Colunas,
+    [grupos, colunas, filtros],
+  );
 
-  const totalVisivel = STATUS_ORDEM.reduce((soma, s) => soma + visiveis[s].length, 0);
+  const totalVisivel = colunas.reduce((soma, c) => soma + (visiveis[c.id]?.length ?? 0), 0);
   const ativos = filtrosAtivos(filtros);
 
   // O drop pode cair sobre outro card (id de serviço) ou sobre a área vazia da
-  // coluna (id = o próprio status).
-  function colunaDoDrop(overId: string): ServicoStatus | null {
-    if ((STATUS_ORDEM as readonly string[]).includes(overId)) return overId as ServicoStatus;
-    return porId.get(overId)?.status ?? null;
+  // lista (id = o id da coluna).
+  function colunaDoDrop(overId: string): string | null {
+    if (colunas.some((c) => c.id === overId)) return overId;
+    return porId.get(overId)?.colunaId ?? null;
   }
 
   function handleDragStart(event: DragStartEvent) {
@@ -181,57 +168,52 @@ export function QuadroKanban({ cards }: { cards: CardServico[] }) {
     const destino = colunaDoDrop(String(over.id));
     if (!destino) return;
 
-    const origem = card.status;
-    if (destino !== origem && !podeTransicionar(origem, destino)) {
-      setErro(
-        `Não dá para mover de "${STATUS_LABEL[origem]}" para "${STATUS_LABEL[destino]}".`,
-      );
-      return;
-    }
+    // Sem máquina de estados: as listas são do usuário, então qualquer destino
+    // vale. O que registra a viagem é o histórico do cartão.
+    const origem = card.colunaId;
 
-    // Posição de inserção calculada na lista COMPLETA da coluna (não na
-    // filtrada): o card sob o cursor está nas duas, e os escondidos mantêm a
-    // posição relativa que tinham.
-    const listaDestino = colunas[destino].filter((c) => c.id !== card.id);
+    // Posição de inserção calculada na lista COMPLETA (não na filtrada): o card
+    // sob o cursor está nas duas, e os escondidos mantêm a posição relativa.
+    const listaDestino = (grupos[destino] ?? []).filter((c) => c.id !== card.id);
     const alvoIndice = listaDestino.findIndex((c) => c.id === String(over.id));
     const indice = alvoIndice === -1 ? listaDestino.length : alvoIndice;
-    listaDestino.splice(indice, 0, { ...card, status: destino });
+    listaDestino.splice(indice, 0, { ...card, colunaId: destino });
 
-    const anterior = colunas;
-    const proximas: Colunas = {
-      ...colunas,
+    const anterior = grupos;
+    const proximos: Colunas = {
+      ...grupos,
       [destino]: listaDestino,
       ...(destino === origem
         ? {}
-        : { [origem]: colunas[origem].filter((c) => c.id !== card.id) }),
+        : { [origem]: (grupos[origem] ?? []).filter((c) => c.id !== card.id) }),
     };
 
     // Nada mudou (mesmo lugar): não chama o servidor.
     if (
       destino === origem &&
-      anterior[origem].map((c) => c.id).join() === listaDestino.map((c) => c.id).join()
+      (anterior[origem] ?? []).map((c) => c.id).join() === listaDestino.map((c) => c.id).join()
     ) {
       return;
     }
 
-    setColunas(proximas);
+    setGrupos(proximos);
 
     const ordemIds = listaDestino.map((c) => c.id);
     iniciarTransicao(async () => {
       const resultado =
         destino === origem
-          ? await reordenarColunaServicos({ status: destino, ordemIds })
-          : await moverCardServico({ id: card.id, paraStatus: destino, ordemIds });
+          ? await reordenarColunaServicos({ colunaId: destino, ordemIds })
+          : await moverCardServico({ id: card.id, paraColunaId: destino, ordemIds });
       if (resultado.error) {
         setErro(resultado.error);
-        setColunas(anterior);
+        setGrupos(anterior);
       }
     });
   }
 
-  function alternarColuna(status: ServicoStatus) {
+  function alternarRecolhida(id: string) {
     setRecolhidas((atuais) =>
-      atuais.includes(status) ? atuais.filter((s) => s !== status) : [...atuais, status],
+      atuais.includes(id) ? atuais.filter((c) => c !== id) : [...atuais, id],
     );
   }
 
@@ -243,6 +225,7 @@ export function QuadroKanban({ cards }: { cards: CardServico[] }) {
         filtros={filtros}
         aoMudarFiltros={setFiltros}
         ativos={ativos}
+        etiquetas={etiquetas}
       />
 
       {erro && (
@@ -272,37 +255,58 @@ export function QuadroKanban({ cards }: { cards: CardServico[] }) {
             cada lista rola sozinha na vertical. */}
         <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden px-4 pb-4">
           <div className="flex h-full items-start gap-3">
-            {STATUS_ORDEM.map((status) =>
-              recolhidas.includes(status) ? (
+            {colunas.map((coluna, indice) =>
+              recolhidas.includes(coluna.id) ? (
                 <ColunaRecolhida
-                  key={status}
-                  status={status}
-                  quantidade={visiveis[status].length}
-                  aoExpandir={() => alternarColuna(status)}
+                  key={coluna.id}
+                  coluna={coluna}
+                  quantidade={visiveis[coluna.id]?.length ?? 0}
+                  aoExpandir={() => alternarRecolhida(coluna.id)}
                 />
               ) : (
                 <Coluna
-                  key={status}
-                  status={status}
-                  cards={visiveis[status]}
-                  totalSemFiltro={colunas[status].length}
+                  key={coluna.id}
+                  coluna={coluna}
+                  colunas={colunas}
+                  cards={visiveis[coluna.id] ?? []}
+                  totalSemFiltro={grupos[coluna.id]?.length ?? 0}
                   filtrando={ativos > 0}
-                  origemArrastando={arrastando?.status ?? null}
-                  aoRecolher={() => alternarColuna(status)}
+                  indice={indice}
+                  aoAbrirCartao={setCartaoAberto}
+                  aoRecolher={() => alternarRecolhida(coluna.id)}
                 />
               ),
             )}
+
+            <NovaLista />
           </div>
         </div>
 
         <DragOverlay dropAnimation={{ duration: 180, easing: 'cubic-bezier(0.2,0,0,1)' }}>
           {arrastando && (
             <div className="w-[17rem] rotate-2 opacity-95 drop-shadow-xl">
-              <CardServicoConteudo card={arrastando} sobreposicao />
+              <CardServicoConteudo
+                card={arrastando}
+                colunas={colunas}
+                aoAbrir={() => {}}
+                sobreposicao
+              />
             </div>
           )}
         </DragOverlay>
       </DndContext>
+
+      {cartaoAberto && (
+        <CardModal
+          key={cartaoAberto}
+          id={cartaoAberto}
+          colunas={colunas}
+          etiquetas={etiquetas}
+          opcoes={opcoes}
+          versao={assinatura}
+          aoFechar={() => setCartaoAberto(null)}
+        />
+      )}
     </div>
   );
 }
@@ -315,19 +319,19 @@ function BarraQuadro({
   filtros,
   aoMudarFiltros,
   ativos,
+  etiquetas,
 }: {
   total: number;
   visiveis: number;
   filtros: Filtros;
   aoMudarFiltros: (f: Filtros) => void;
   ativos: number;
+  etiquetas: EtiquetaResumo[];
 }) {
   const [painelAberto, setPainelAberto] = useState(false);
+  const [gerenciando, setGerenciando] = useState(false);
 
-  function alternar<T extends CategoriaServico | Prioridade>(
-    lista: T[],
-    valor: T,
-  ): T[] {
+  function alternar<T extends string>(lista: T[], valor: T): T[] {
     return lista.includes(valor) ? lista.filter((v) => v !== valor) : [...lista, valor];
   }
 
@@ -372,6 +376,14 @@ function BarraQuadro({
             Filtros{ativos > 0 ? ` (${ativos})` : ''}
           </button>
 
+          <button
+            type="button"
+            onClick={() => setGerenciando(true)}
+            className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
+          >
+            Etiquetas
+          </button>
+
           <Link
             href="/servicos"
             className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-700 hover:bg-slate-50"
@@ -390,21 +402,33 @@ function BarraQuadro({
 
       {painelAberto && (
         <div className="space-y-3 border-t border-slate-200/80 px-4 py-3">
-          <GrupoFiltro titulo="Categoria">
-            {CATEGORIA_ORDEM.map((categoria) => (
-              <ChipFiltro
-                key={categoria}
-                ativo={filtros.categorias.includes(categoria)}
-                aoClicar={() =>
-                  aoMudarFiltros({
-                    ...filtros,
-                    categorias: alternar(filtros.categorias, categoria),
-                  })
-                }
-              >
-                {CATEGORIA_LABEL[categoria]}
-              </ChipFiltro>
-            ))}
+          <GrupoFiltro titulo="Etiquetas">
+            {etiquetas.length === 0 && (
+              <span className="text-xs text-slate-400">
+                Nenhuma etiqueta ainda — crie em “Etiquetas”.
+              </span>
+            )}
+            {etiquetas.map((etiqueta) => {
+              const marcada = filtros.etiquetas.includes(etiqueta.id);
+              return (
+                <button
+                  key={etiqueta.id}
+                  type="button"
+                  aria-pressed={marcada}
+                  onClick={() =>
+                    aoMudarFiltros({
+                      ...filtros,
+                      etiquetas: alternar(filtros.etiquetas, etiqueta.id),
+                    })
+                  }
+                  className={`rounded px-2 py-1 text-xs font-medium transition ${corEtiqueta(etiqueta.cor)} ${
+                    marcada ? 'ring-2 ring-slate-900 ring-offset-1' : 'opacity-60 hover:opacity-100'
+                  }`}
+                >
+                  {etiqueta.nome}
+                </button>
+              );
+            })}
           </GrupoFiltro>
 
           <GrupoFiltro titulo="Prioridade">
@@ -443,6 +467,10 @@ function BarraQuadro({
           </div>
         </div>
       )}
+
+      {gerenciando && (
+        <GerenciadorEtiquetas etiquetas={etiquetas} aoFechar={() => setGerenciando(false)} />
+      )}
     </div>
   );
 }
@@ -480,252 +508,5 @@ function ChipFiltro({
     >
       {children}
     </button>
-  );
-}
-
-function Coluna({
-  status,
-  cards,
-  totalSemFiltro,
-  filtrando,
-  origemArrastando,
-  aoRecolher,
-}: {
-  status: ServicoStatus;
-  cards: CardServico[];
-  totalSemFiltro: number;
-  filtrando: boolean;
-  origemArrastando: ServicoStatus | null;
-  aoRecolher: () => void;
-}) {
-  const { setNodeRef, isOver } = useDroppable({ id: status });
-  const [composerAberto, setComposerAberto] = useState(false);
-
-  // Enquanto arrasta, destaca as listas que aceitam o card e esmaece as que
-  // a máquina de estados não permite.
-  const aceita =
-    origemArrastando === null ||
-    origemArrastando === status ||
-    podeTransicionar(origemArrastando, status);
-
-  const totalValor = cards.reduce((soma, c) => soma + c.valor, 0);
-
-  return (
-    <section
-      ref={setNodeRef}
-      aria-label={STATUS_LABEL[status]}
-      className={`flex max-h-full w-[17rem] shrink-0 flex-col overflow-hidden rounded-xl border bg-slate-100 shadow-md transition-all ${
-        isOver && aceita
-          ? 'border-blue-400 ring-2 ring-blue-200'
-          : 'border-slate-200'
-      } ${aceita ? '' : 'opacity-40'}`}
-    >
-      <div className={`h-1 shrink-0 ${COLUNA_COR[status]}`} />
-
-      <header className="shrink-0 space-y-1 px-3 pb-2 pt-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="truncate text-sm font-semibold text-slate-700">
-            {STATUS_LABEL[status]}
-          </h2>
-          <div className="flex shrink-0 items-center gap-1">
-            <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-              {filtrando ? `${cards.length}/${totalSemFiltro}` : cards.length}
-            </span>
-            <button
-              type="button"
-              onClick={() => setComposerAberto(true)}
-              aria-label={`Adicionar cartão em ${STATUS_LABEL[status]}`}
-              className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-            >
-              +
-            </button>
-            <button
-              type="button"
-              onClick={aoRecolher}
-              aria-label={`Recolher lista ${STATUS_LABEL[status]}`}
-              className="flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-slate-200 hover:text-slate-700"
-            >
-              «
-            </button>
-          </div>
-        </div>
-
-        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
-          <span className="truncate">{GATILHO[status] ? `⚡ ${GATILHO[status]}` : ''}</span>
-          {totalValor > 0 && (
-            <span className="shrink-0 font-medium text-slate-500">
-              {formatarMoedaCurta(totalValor)}
-            </span>
-          )}
-        </div>
-      </header>
-
-      <SortableContext items={cards.map((c) => c.id)} strategy={verticalListSortingStrategy}>
-        <div className="min-h-[3rem] flex-1 space-y-2 overflow-y-auto px-2 pb-1">
-          {cards.map((card) => (
-            <CardArrastavel key={card.id} card={card} />
-          ))}
-          {cards.length === 0 && (
-            <p className="rounded-lg border border-dashed border-slate-300 px-2 py-6 text-center text-xs text-slate-400">
-              {filtrando && totalSemFiltro > 0
-                ? 'Nenhum cartão passa no filtro'
-                : 'Solte um cartão aqui'}
-            </p>
-          )}
-        </div>
-      </SortableContext>
-
-      <ComposerCard
-        status={status}
-        aberto={composerAberto}
-        aoAbrir={() => setComposerAberto(true)}
-        aoFechar={() => setComposerAberto(false)}
-      />
-    </section>
-  );
-}
-
-// Lista recolhida — faixa estreita com o nome na vertical, como no Trello.
-function ColunaRecolhida({
-  status,
-  quantidade,
-  aoExpandir,
-}: {
-  status: ServicoStatus;
-  quantidade: number;
-  aoExpandir: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      onClick={aoExpandir}
-      aria-label={`Expandir lista ${STATUS_LABEL[status]}`}
-      className="flex h-full max-h-full w-11 shrink-0 flex-col items-center gap-2 overflow-hidden min-h-64 rounded-xl border border-slate-200 bg-slate-100 py-2 shadow-md transition hover:bg-white"
-    >
-      <span className={`h-1 w-6 shrink-0 rounded-full ${COLUNA_COR[status]}`} />
-      <span className="rounded-full bg-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
-        {quantidade}
-      </span>
-      <span className="[writing-mode:vertical-rl] truncate text-xs font-semibold text-slate-600">
-        {STATUS_LABEL[status]}
-      </span>
-    </button>
-  );
-}
-
-// "Adicionar um cartão" no rodapé da lista. Cria o serviço já na coluna clicada
-// e continua aberto para o próximo — igual ao composer do Trello.
-function ComposerCard({
-  status,
-  aberto,
-  aoAbrir,
-  aoFechar,
-}: {
-  status: ServicoStatus;
-  aberto: boolean;
-  aoAbrir: () => void;
-  aoFechar: () => void;
-}) {
-  const [titulo, setTitulo] = useState('');
-  const [erro, setErro] = useState<string | null>(null);
-  const [pendente, iniciarTransicao] = useTransition();
-  const campo = useRef<HTMLTextAreaElement>(null);
-
-  function enviar() {
-    if (!titulo.trim() || pendente) return;
-    setErro(null);
-    iniciarTransicao(async () => {
-      const resultado = await criarCardRapido({ titulo, status });
-      if (resultado.error) {
-        setErro(resultado.error);
-        return;
-      }
-      setTitulo('');
-      campo.current?.focus();
-    });
-  }
-
-  function fechar() {
-    setTitulo('');
-    setErro(null);
-    aoFechar();
-  }
-
-  if (!aberto) {
-    return (
-      <div className="shrink-0 p-2 pt-1">
-        <button
-          type="button"
-          onClick={aoAbrir}
-          className="w-full rounded-lg px-2 py-1.5 text-left text-sm text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-800"
-        >
-          + Adicionar um cartão
-        </button>
-      </div>
-    );
-  }
-
-  return (
-    <div className="shrink-0 space-y-2 p-2 pt-1">
-      <textarea
-        ref={campo}
-        autoFocus
-        rows={2}
-        value={titulo}
-        onChange={(e) => setTitulo(e.target.value)}
-        onKeyDown={(e) => {
-          // Enter cria o cartão; Shift+Enter quebra linha; Esc fecha.
-          if (e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault();
-            enviar();
-          }
-          if (e.key === 'Escape') fechar();
-        }}
-        placeholder="Título do cartão…"
-        aria-label={`Título do novo cartão em ${STATUS_LABEL[status]}`}
-        className="w-full resize-none rounded-lg border border-slate-300 bg-white p-2 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100"
-      />
-      {erro && <p className="text-xs text-red-600">{erro}</p>}
-      <div className="flex items-center gap-2">
-        <button
-          type="button"
-          onClick={enviar}
-          disabled={pendente || !titulo.trim()}
-          className="rounded-lg bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
-        >
-          {pendente ? 'Adicionando…' : 'Adicionar cartão'}
-        </button>
-        <button
-          type="button"
-          onClick={fechar}
-          aria-label="Cancelar"
-          className="rounded-lg px-2 py-1.5 text-slate-500 hover:bg-slate-200 hover:text-slate-800"
-        >
-          ✕
-        </button>
-      </div>
-    </div>
-  );
-}
-
-function CardArrastavel({ card }: { card: CardServico }) {
-  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({
-    id: card.id,
-  });
-
-  return (
-    <div
-      ref={setNodeRef}
-      style={{ transform: CSS.Translate.toString(transform), transition }}
-      // O card inteiro é a alça de arraste; título e menu param a propagação
-      // do pointerdown para continuarem clicáveis (ver card-servico.tsx).
-      {...attributes}
-      {...listeners}
-      className={`cursor-grab touch-none rounded-xl active:cursor-grabbing ${
-        isDragging ? 'opacity-40' : ''
-      }`}
-    >
-      <CardServicoConteudo card={card} />
-    </div>
   );
 }

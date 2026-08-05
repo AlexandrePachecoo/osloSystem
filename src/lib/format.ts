@@ -1,15 +1,8 @@
-import type { CategoriaServico, Prioridade, ServicoStatus } from '@/generated/prisma/enums';
+import type { Prioridade } from '@/generated/prisma/enums';
 
-// Rótulos das colunas do quadro. `orcamento` é exibido como "Em cotação" —
-// nome da coluna no quadro; o valor do enum segue sendo `orcamento`.
-export const STATUS_LABEL: Record<ServicoStatus, string> = {
-  triagem: 'Triagem',
-  orcamento: 'Em cotação',
-  aprovado: 'Aprovado',
-  em_andamento: 'Em andamento',
-  feito: 'Concluído',
-  rejeitado: 'Rejeitado',
-};
+// Rótulos das colunas e das etiquetas saíram daqui: agora são dados que o
+// usuário cria e edita (models ColunaQuadro e Etiqueta). Só a prioridade
+// continua sendo um enum fixo do sistema.
 
 export const PRIORIDADE_LABEL: Record<Prioridade, string> = {
   baixa: 'Baixa',
@@ -17,32 +10,6 @@ export const PRIORIDADE_LABEL: Record<Prioridade, string> = {
   alta: 'Alta',
   urgente: 'Urgente',
 };
-
-export const CATEGORIA_LABEL: Record<CategoriaServico, string> = {
-  urgencia: '🚨 Urgência',
-  manutencao: '🔧 Manutenção',
-  limpeza: '🧹 Limpeza',
-  documentacao: '📄 Documentação',
-  outros: '📌 Outros',
-};
-
-// Ordem das colunas no quadro Kanban (e dos KPIs no painel).
-export const STATUS_ORDEM: readonly ServicoStatus[] = [
-  'triagem',
-  'orcamento',
-  'aprovado',
-  'em_andamento',
-  'feito',
-  'rejeitado',
-];
-
-export const CATEGORIA_ORDEM: readonly CategoriaServico[] = [
-  'urgencia',
-  'manutencao',
-  'limpeza',
-  'documentacao',
-  'outros',
-];
 
 // Da mais crítica para a menos crítica — usada nos resumos por prioridade.
 export const PRIORIDADE_ORDEM: readonly Prioridade[] = [

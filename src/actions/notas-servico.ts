@@ -4,7 +4,7 @@ import { exigirAdmin } from '@/lib/session-server';
 import { revalidatePath } from 'next/cache';
 import { prisma } from '@/lib/prisma';
 import { notaServicoCreateSchema, notaServicoIdSchema } from '@/schemas/anexo';
-import type { ActionState } from '@/actions/servicos';
+import type { ActionState } from '@/lib/action-state';
 
 // Notas do card — histórico livre de anotações ("prestador reagendou para
 // terça"). Sem máquina de estados: só criar e apagar.

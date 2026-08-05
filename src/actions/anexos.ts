@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { prisma } from '@/lib/prisma';
 import { enviarArquivo, removerArquivo, storageConfigurado } from '@/lib/storage';
 import { anexoUploadSchema, anexoIdSchema } from '@/schemas/anexo';
-import type { ActionState } from '@/actions/servicos';
+import type { ActionState } from '@/lib/action-state';
 
 // Anexos do card: foto de avaria, nota fiscal, cotação em PDF. O binário vai
 // para um bucket privado do Supabase Storage (src/lib/storage.ts) e aqui fica

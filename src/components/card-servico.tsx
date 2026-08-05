@@ -3,37 +3,15 @@
 import Link from 'next/link';
 import { useEffect, useState, useTransition } from 'react';
 import { createPortal } from 'react-dom';
-import { excluirServico, mudarStatusServico } from '@/actions/servicos';
-import { CATEGORIA_CORES, PRIORIDADE_CORES } from '@/components/badges';
-import {
-  STATUS_TERMINAIS,
-  podeExcluirServico,
-  transicoesValidas,
-} from '@/domain/servico-status';
-import { CATEGORIA_LABEL, PRIORIDADE_LABEL, STATUS_LABEL, iniciais } from '@/lib/format';
-import type { CategoriaServico, Prioridade, ServicoStatus } from '@/generated/prisma/enums';
+import { excluirServico, moverServicoParaColuna } from '@/actions/servicos';
+import { PRIORIDADE_CORES } from '@/components/badges';
+import { DIAS_ATENCAO, type CardServico, type ColunaResumo } from '@/components/quadro-tipos';
+import { podeExcluirCartao } from '@/domain/coluna';
+import { corEtiqueta, corSolida } from '@/lib/cores';
+import { PRIORIDADE_LABEL, iniciais } from '@/lib/format';
+import type { Prioridade } from '@/generated/prisma/enums';
 
-export type CardServico = {
-  id: string;
-  titulo: string;
-  status: ServicoStatus;
-  prioridade: Prioridade;
-  categoria: CategoriaServico;
-  /** Valor já formatado — Decimal do Prisma não atravessa servidor→cliente. */
-  valorFmt: string;
-  /** Mesmo valor como número, para somar no cabeçalho da coluna. */
-  valor: number;
-  responsavelNome: string | null;
-  empresaNome: string | null;
-  solicitanteNome: string | null;
-  totalAnexos: number;
-  totalNotas: number;
-  totalOrcamentos: number;
-  /** Dias desde a última mudança de status — o "está parado há" do card. */
-  diasParado: number;
-  /** Tem lembrete de inatividade em aberto. */
-  temLembrete: boolean;
-};
+export type { CardServico };
 
 // "Capa" no topo do card, como a cover do Trello. Só as prioridades que pedem
 // atenção ganham faixa — se todo card tiver, nenhum se destaca.
@@ -42,42 +20,43 @@ const CAPA_PRIORIDADE: Partial<Record<Prioridade, string>> = {
   alta: 'bg-orange-400',
 };
 
-// A partir de quantos dias parados o selo de tempo fica alarmante. O quadro
-// reaproveita o número no filtro "parados há N+ dias".
-export const DIAS_ATENCAO = 7;
-
 // Conteúdo visual do card. Fica separado do wrapper arrastável para o
 // DragOverlay poder renderizar exatamente o mesmo card enquanto arrasta —
 // nesse caso com `sobreposicao` para esconder o menu (que não faz sentido
 // numa cópia que está voando pela tela).
 export function CardServicoConteudo({
   card,
+  colunas,
+  aoAbrir,
   sobreposicao = false,
 }: {
   card: CardServico;
+  colunas: ColunaResumo[];
+  aoAbrir: (id: string) => void;
   sobreposicao?: boolean;
 }) {
   const executor = card.responsavelNome ?? card.empresaNome;
   const capa = CAPA_PRIORIDADE[card.prioridade];
   const temValor = card.valorFmt !== '—';
-  // Cartão encerrado (concluído/rejeitado) não está "parado": mostra o tempo
-  // sem o alerta âmbar, que ali só faria barulho.
-  const encerrado = STATUS_TERMINAIS.includes(card.status);
-  const atrasado = !encerrado && card.diasParado >= DIAS_ATENCAO;
+  // Cartão encerrado não está "parado": mostra o tempo sem o alerta âmbar, que
+  // ali só faria barulho.
+  const atrasado = !card.encerrado && card.diasParado >= DIAS_ATENCAO;
 
   return (
     <article className="group/card relative rounded-xl border border-slate-200 bg-white shadow-sm transition-all hover:border-slate-300 hover:shadow-md">
       {capa && <div className={`h-1.5 rounded-t-xl ${capa}`} />}
 
       <div className="space-y-2 p-2.5">
-        {/* Etiquetas do cartão — as "labels" do Trello, aqui em formato
-            retangular para diferenciar das pílulas usadas nas listagens. */}
+        {/* Etiquetas do cartão — as "labels" do Trello, criadas pelo usuário. */}
         <div className="flex flex-wrap items-center gap-1 pr-6">
-          <span
-            className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${CATEGORIA_CORES[card.categoria]}`}
-          >
-            {CATEGORIA_LABEL[card.categoria]}
-          </span>
+          {card.etiquetas.map((etiqueta) => (
+            <span
+              key={etiqueta.id}
+              className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${corEtiqueta(etiqueta.cor)}`}
+            >
+              {etiqueta.nome}
+            </span>
+          ))}
           <span
             className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${PRIORIDADE_CORES[card.prioridade]}`}
           >
@@ -87,12 +66,17 @@ export function CardServicoConteudo({
 
         <Link
           href={`/servicos/${card.id}`}
-          // Arrastar pelo título tem de funcionar (é onde a mão vai), então o
-          // pointerdown NÃO é interrompido aqui: o sensor do dnd-kit só ativa
-          // depois de 6px de movimento, e um clique parado abre o card.
-          // draggable=false desliga o drag nativo de link do navegador, que
-          // brigaria com o do dnd-kit.
+          // Clique normal abre o modal sem sair do quadro; Ctrl/Cmd+clique (ou
+          // botão do meio) segue sendo um link de verdade e abre a página numa
+          // aba nova. Arrastar pelo título também funciona: o sensor do dnd-kit
+          // só ativa depois de 6px, e draggable=false desliga o drag nativo de
+          // link do navegador, que brigaria com ele.
           draggable={false}
+          onClick={(e) => {
+            if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            aoAbrir(card.id);
+          }}
           className="block text-sm font-medium leading-snug text-slate-800 hover:text-blue-700"
         >
           {card.titulo}
@@ -106,9 +90,7 @@ export function CardServicoConteudo({
 
         <div className="flex items-end justify-between gap-2">
           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-500">
-            {temValor && (
-              <span className="font-medium text-slate-700">{card.valorFmt}</span>
-            )}
+            {temValor && <span className="font-medium text-slate-700">{card.valorFmt}</span>}
             {card.totalOrcamentos > 0 && (
               <span title={`${card.totalOrcamentos} orçamento(s)`}>
                 💰 {card.totalOrcamentos}
@@ -126,7 +108,7 @@ export function CardServicoConteudo({
               </span>
             )}
             <span
-              title={`Sem mudança de status há ${card.diasParado} dia(s)`}
+              title={`Sem mudar de lista há ${card.diasParado} dia(s)`}
               className={
                 atrasado ? 'rounded bg-amber-100 px-1.5 py-0.5 font-medium text-amber-800' : ''
               }
@@ -146,21 +128,30 @@ export function CardServicoConteudo({
         </div>
       </div>
 
-      {!sobreposicao && <MenuCard card={card} />}
+      {!sobreposicao && <MenuCard card={card} colunas={colunas} aoAbrir={aoAbrir} />}
     </article>
   );
 }
 
-// Menu rápido do card (o "⋯" do Trello): abrir, mover para outra coluna e
+// Menu rápido do card (o "⋯" do Trello): abrir, mover para outra lista e
 // excluir — sem precisar sair do quadro. É o caminho acessível para quem não
 // arrasta: funciona com teclado e no toque.
-function MenuCard({ card }: { card: CardServico }) {
+function MenuCard({
+  card,
+  colunas,
+  aoAbrir,
+}: {
+  card: CardServico;
+  colunas: ColunaResumo[];
+  aoAbrir: (id: string) => void;
+}) {
   const [aberto, setAberto] = useState(false);
   const [erro, setErro] = useState<string | null>(null);
   const [pendente, iniciarTransicao] = useTransition();
-  const destinos = transicoesValidas(card.status);
+  const colunaAtual = colunas.find((c) => c.id === card.colunaId);
+  const destinos = colunas.filter((c) => c.id !== card.colunaId);
+  const podeExcluir = colunaAtual ? podeExcluirCartao(colunaAtual.papel) : false;
 
-  // Esc fecha o menu; clique fora fecha via backdrop (abaixo).
   useEffect(() => {
     if (!aberto) return;
     const aoTeclar = (e: KeyboardEvent) => {
@@ -170,13 +161,10 @@ function MenuCard({ card }: { card: CardServico }) {
     return () => document.removeEventListener('keydown', aoTeclar);
   }, [aberto]);
 
-  function mover(destino: ServicoStatus) {
+  function mover(paraColunaId: string) {
     setErro(null);
     iniciarTransicao(async () => {
-      const dados = new FormData();
-      dados.set('id', card.id);
-      dados.set('paraStatus', destino);
-      const resultado = await mudarStatusServico({ error: null }, dados);
+      const resultado = await moverServicoParaColuna({ id: card.id, paraColunaId });
       if (resultado.error) setErro(resultado.error);
       else setAberto(false);
     });
@@ -192,13 +180,15 @@ function MenuCard({ card }: { card: CardServico }) {
         aria-expanded={aberto}
         onClick={() => setAberto((v) => !v)}
         className={`absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded-md text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus:opacity-100 focus:outline-none focus:ring-2 focus:ring-blue-400 ${
-          aberto ? 'bg-slate-100 text-slate-700 opacity-100' : 'opacity-0 group-hover/card:opacity-100'
+          aberto
+            ? 'bg-slate-100 text-slate-700 opacity-100'
+            : 'opacity-0 group-hover/card:opacity-100'
         }`}
       >
         ⋯
       </button>
 
-      {/* Vai para o <body> por portal: a coluna do quadro rola sozinha
+      {/* Vai para o <body> por portal: a lista do quadro rola sozinha
           (overflow-y), e sem o portal o menu seria cortado nas bordas dela. */}
       {aberto &&
         createPortal(
@@ -214,69 +204,76 @@ function MenuCard({ card }: { card: CardServico }) {
               onClick={() => setAberto(false)}
               className="absolute inset-0 cursor-default bg-slate-900/40 backdrop-blur-[1px]"
             />
-            <div className="relative w-full max-w-xs overflow-hidden rounded-2xl border border-slate-200 bg-white text-sm shadow-2xl">
+            <div className="relative flex max-h-full w-full max-w-xs flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-sm shadow-2xl">
               <div className="border-b border-slate-100 px-4 py-3">
                 <p className="text-[11px] uppercase tracking-wide text-slate-400">
-                  {STATUS_LABEL[card.status]}
+                  {colunaAtual?.nome ?? 'Sem lista'}
                 </p>
-                <p className="mt-0.5 font-medium leading-snug text-slate-800">
-                  {card.titulo}
-                </p>
+                <p className="mt-0.5 font-medium leading-snug text-slate-800">{card.titulo}</p>
               </div>
 
-              <div className="py-1">
-                <Link
-                  href={`/servicos/${card.id}`}
-                  className="block px-4 py-2 text-slate-700 hover:bg-slate-50"
-                >
-                  Abrir cartão
-                </Link>
-                <Link
-                  href={`/servicos/${card.id}/editar`}
-                  className="block px-4 py-2 text-slate-700 hover:bg-slate-50"
-                >
-                  Editar
-                </Link>
-              </div>
-
-              {destinos.length > 0 && (
-                <div className="border-t border-slate-100 py-1">
-                  <p className="px-4 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                    Mover para
-                  </p>
-                  {destinos.map((destino) => (
-                    <button
-                      key={destino}
-                      type="button"
-                      disabled={pendente}
-                      onClick={() => mover(destino)}
-                      className="block w-full px-4 py-2 text-left text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                    >
-                      → {STATUS_LABEL[destino]}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {podeExcluirServico(card.status) && (
-                <form
-                  action={excluirServico}
-                  onSubmit={(e) => {
-                    if (!confirm('Excluir este cartão? Essa ação não pode ser desfeita.')) {
-                      e.preventDefault();
-                    }
-                  }}
-                  className="border-t border-slate-100 py-1"
-                >
-                  <input type="hidden" name="id" value={card.id} />
+              <div className="min-h-0 flex-1 overflow-y-auto">
+                <div className="py-1">
                   <button
-                    type="submit"
-                    className="block w-full px-4 py-2 text-left text-red-600 hover:bg-red-50"
+                    type="button"
+                    onClick={() => {
+                      setAberto(false);
+                      aoAbrir(card.id);
+                    }}
+                    className="block w-full px-4 py-2 text-left text-slate-700 hover:bg-slate-50"
                   >
-                    Excluir cartão
+                    Abrir cartão
                   </button>
-                </form>
-              )}
+                  <Link
+                    href={`/servicos/${card.id}`}
+                    className="block px-4 py-2 text-slate-700 hover:bg-slate-50"
+                  >
+                    Abrir em página inteira
+                  </Link>
+                </div>
+
+                {destinos.length > 0 && (
+                  <div className="border-t border-slate-100 py-1">
+                    <p className="px-4 pb-1 pt-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                      Mover para
+                    </p>
+                    {destinos.map((destino) => (
+                      <button
+                        key={destino.id}
+                        type="button"
+                        disabled={pendente}
+                        onClick={() => mover(destino.id)}
+                        className="flex w-full items-center gap-2 px-4 py-2 text-left text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      >
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ${corSolida(destino.cor)}`}
+                        />
+                        {destino.nome}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {podeExcluir && (
+                  <form
+                    action={excluirServico}
+                    onSubmit={(e) => {
+                      if (!confirm('Excluir este cartão? Essa ação não pode ser desfeita.')) {
+                        e.preventDefault();
+                      }
+                    }}
+                    className="border-t border-slate-100 py-1"
+                  >
+                    <input type="hidden" name="id" value={card.id} />
+                    <button
+                      type="submit"
+                      className="block w-full px-4 py-2 text-left text-red-600 hover:bg-red-50"
+                    >
+                      Excluir cartão
+                    </button>
+                  </form>
+                )}
+              </div>
 
               {erro && (
                 <p className="border-t border-red-100 bg-red-50 px-4 py-2 text-xs text-red-700">

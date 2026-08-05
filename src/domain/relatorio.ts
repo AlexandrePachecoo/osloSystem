@@ -1,5 +1,5 @@
-import type { Prioridade, ServicoStatus } from '@/generated/prisma/enums';
-import { STATUS_LABEL, PRIORIDADE_LABEL, STATUS_ORDEM, PRIORIDADE_ORDEM } from '@/lib/format';
+import type { Prioridade } from '@/generated/prisma/enums';
+import { PRIORIDADE_LABEL, PRIORIDADE_ORDEM } from '@/lib/format';
 
 // Funções puras do relatório semanal — sem Prisma, sem I/O — para o cálculo
 // de período e a montagem do resumo serem testáveis isoladamente.
@@ -29,12 +29,15 @@ export function semanaAtualBRT(agora: Date = new Date()): Periodo {
 }
 
 export type RelatorioDados = {
-  porStatus: Record<ServicoStatus, number>;
+  // Uma entrada por lista do quadro, na ordem em que apareciam. É snapshot: as
+  // listas são criadas e renomeadas pelo usuário, então o relatório guarda o
+  // nome que elas tinham na semana, e não um id que pode sumir.
+  porColuna: { nome: string; total: number }[];
   prioridadesPendentes: {
     id: string;
     titulo: string;
     prioridade: Prioridade;
-    status: ServicoStatus;
+    coluna: string;
   }[];
   // servicoTitulo null = lembrete avulso (sem serviço vinculado)
   lembretesAtivos: { servicoTitulo: string | null; mensagem: string; criadoEm: string }[];
@@ -46,8 +49,8 @@ export type RelatorioDados = {
   }[];
   mudancasNaSemana: {
     servicoTitulo: string;
-    de: ServicoStatus | null;
-    para: ServicoStatus;
+    de: string | null;
+    para: string;
     em: string;
   }[];
   // Movimento da portaria na semana. Opcional/ausente em relatórios antigos,
@@ -91,9 +94,9 @@ export function montarResumoMarkdown(dados: RelatorioDados, periodo: Periodo): s
   linhas.push(`Período: ${fmt.format(periodo.inicio)} a ${fmt.format(fimExibicao)}`);
   linhas.push('');
 
-  linhas.push('## Serviços por status');
-  for (const status of STATUS_ORDEM) {
-    linhas.push(`- ${STATUS_LABEL[status]}: ${dados.porStatus[status] ?? 0}`);
+  linhas.push('## Serviços por lista do quadro');
+  for (const coluna of dados.porColuna) {
+    linhas.push(`- ${coluna.nome}: ${coluna.total}`);
   }
   linhas.push('');
 
@@ -102,9 +105,7 @@ export function montarResumoMarkdown(dados: RelatorioDados, periodo: Periodo): s
     linhas.push('Nenhum serviço de prioridade alta ou urgente pendente.');
   } else {
     for (const s of dados.prioridadesPendentes) {
-      linhas.push(
-        `- **${s.titulo}** — ${PRIORIDADE_LABEL[s.prioridade]}, ${STATUS_LABEL[s.status]}`,
-      );
+      linhas.push(`- **${s.titulo}** — ${PRIORIDADE_LABEL[s.prioridade]}, ${s.coluna}`);
     }
   }
   linhas.push('');
@@ -136,10 +137,8 @@ export function montarResumoMarkdown(dados: RelatorioDados, periodo: Periodo): s
     linhas.push('Nenhuma mudança de status nesta semana.');
   } else {
     for (const m of dados.mudancasNaSemana) {
-      const de = m.de ? `${STATUS_LABEL[m.de]} → ` : 'criado como ';
-      linhas.push(
-        `- ${dataCurtaBRT(m.em)}: **${m.servicoTitulo}** — ${de}${STATUS_LABEL[m.para]}`,
-      );
+      const de = m.de ? `${m.de} → ` : 'criado em ';
+      linhas.push(`- ${dataCurtaBRT(m.em)}: **${m.servicoTitulo}** — ${de}${m.para}`);
     }
   }
   linhas.push('');

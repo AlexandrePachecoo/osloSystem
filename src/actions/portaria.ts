@@ -16,7 +16,7 @@ import {
   montarDados,
   montarResumo,
 } from '@/lib/portaria';
-import type { ActionState } from '@/actions/servicos';
+import type { ActionState } from '@/lib/action-state';
 
 // Todas as actions daqui aceitam admin E funcionário (exigirSessao) — a
 // portaria é a única área compartilhada pelos dois papéis.

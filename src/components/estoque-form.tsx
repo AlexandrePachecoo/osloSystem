@@ -2,7 +2,7 @@
 
 import { useActionState } from 'react';
 import { criarItemEstoque, atualizarItemEstoque } from '@/actions/estoque';
-import type { ActionState } from '@/actions/servicos';
+import type { ActionState } from '@/lib/action-state';
 
 export type ItemEstoqueDefaults = {
   id?: string;
